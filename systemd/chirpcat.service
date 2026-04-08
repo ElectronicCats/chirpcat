@@ -1,0 +1,30 @@
+[Unit]
+Description=ChirpCat LoRa/LoRaWAN Discovery Platform
+After=network.target
+Documentation=https://github.com/electroniccats/chirpcat
+
+[Service]
+Type=simple
+User=chirpcat
+Group=chirpcat
+WorkingDirectory=/opt/chirpcat
+ExecStart=/opt/chirpcat/chirpcat -config /etc/chirpcat/chirpcat.yaml
+Restart=on-failure
+RestartSec=5
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/chirpcat/data /var/log/chirpcat
+PrivateTmp=true
+
+# Resource limits
+LimitNOFILE=65535
+MemoryMax=512M
+
+# Environment
+Environment=HOME=/opt/chirpcat
+
+[Install]
+WantedBy=multi-user.target

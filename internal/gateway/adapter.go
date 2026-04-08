@@ -1,0 +1,117 @@
+// Package gateway provides the pluggable gateway adapter architecture.
+// All gateway backends implement this interface to normalize packet observations.
+package gateway
+
+import (
+	"context"
+	"time"
+
+	"github.com/electroniccats/chirpcat/internal/core"
+)
+
+// Backend defines the interface that all gateway adapters must implement.
+// This abstraction allows ChirpCat to support multiple gateway types without
+// changing the core logic.
+type Backend interface {
+	// Name returns the backend type identifier.
+	Name() string
+
+	// Start initializes the backend and begins packet reception.
+	// The backend should send normalized PacketEvents on the provided channel.
+	Start(ctx context.Context, eventChan chan<- *core.PacketEvent) error
+
+	// Stop gracefully shuts down the backend.
+	Stop(ctx context.Context) error
+
+	// Status returns current backend status information.
+	Status() BackendStatus
+}
+
+// BackendStatus contains runtime status information for a backend.
+type BackendStatus struct {
+	// Name is the backend identifier
+	Name string `json:"name"`
+
+	// Running indicates if the backend is active
+	Running bool `json:"running"`
+
+	// PacketsReceived is the total number of packets ingested
+	PacketsReceived uint64 `json:"packets_received"`
+
+	// PacketsDropped is the number of packets dropped due to errors
+	PacketsDropped uint64 `json:"packets_dropped"`
+
+	// StartTime is when the backend was started
+	StartTime time.Time `json:"start_time"`
+
+	// LastPacketTime is when the last packet was received
+	LastPacketTime time.Time `json:"last_packet_time"`
+
+	// ErrorMessage contains any error message if not backend is in error state
+	ErrorMessage string `json:"error_message,omitempty"`
+
+	// BackendSpecific contains backend-specific status fields
+	BackendSpecific map[string]interface{} `json:"backend_specific,omitempty"`
+}
+
+// Manager manages multiple gateway backends.
+type Manager struct {
+	backends map[string]Backend
+	status  map[string]BackendStatus
+}
+
+// NewManager creates a new gateway manager.
+func NewManager() *Manager {
+	return &Manager{
+		backends: make(map[string]Backend),
+		status:  make(map[string]BackendStatus),
+	}
+}
+
+// Register adds a backend to the manager.
+func (m *Manager) Register(backend Backend) {
+	m.backends[backend.Name()] = backend
+	m.status[backend.Name()] = BackendStatus{
+		Name:            backend.Name(),
+		Running:         false,
+		PacketsReceived: 0,
+		PacketsDropped: 0,
+	}
+}
+
+// StartAll starts all registered backends.
+func (m *Manager) StartAll(ctx context.Context, eventChan chan<- *core.PacketEvent) error {
+	for name, backend := range m.backends {
+		status := BackendStatus{
+			Name:      backend.Name(),
+			StartTime: time.Now(),
+		}
+		
+		if err := backend.Start(ctx, eventChan); err != nil {
+			status.ErrorMessage = err.Error()
+			m.status[name] = status
+			return err
+		}
+		status.Running = true
+		m.status[name] = status
+	}
+	return nil
+}
+
+// StopAll stops all registered backends.
+func (m *Manager) StopAll(ctx context.Context) error {
+	for name, backend := range m.backends {
+		status := m.status[name]
+		if err := backend.Stop(ctx); err != nil {
+			status.ErrorMessage = err.Error()
+		}
+		status.Running = false
+		m.status[name] = status
+	}
+	return nil
+}
+
+// GetStatus returns status for all backends.
+func (m *Manager) GetStatus() map[string]BackendStatus {
+	return m.status
+}

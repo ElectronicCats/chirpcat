@@ -1,0 +1,45 @@
+# ChirpCat Configuration
+
+core:
+  data_dir: "./data"
+  database_path: "./data/chirpcat.db"
+
+gateway
+  backend: "semtech-udp"
+
+  semtech_udp:
+    listen_address: "0.0.0.0"
+    listen_port: 1700
+    gateway_id_override: ""
+    allow_multiple_gateways: true
+
+detector
+  cluster_window_minutes: 5
+  min_packets_for_target: 3
+  score_threshold: 50
+  join_detection_enabled: true
+  burst_detection_enabled: true
+
+api
+  listen_address: "0.0.0.0:8080"
+  enabled: true
+  enable_cORS: true
+
+dispatcher
+  enabled: true
+  heartbeat_timeout_seconds: 60
+  max_retries: 3
+    transmit_enabled: false
+
+logging:
+  level: "info"
+  format: "json"
+  output: "stdout"
+
+ui
+  listen_address: "0.0.0.0:8081"
+  enabled: true
+
+store
+  data_dir: "./data"
+  database_path: "./data/chirpcat.db"

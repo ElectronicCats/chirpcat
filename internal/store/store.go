@@ -1,0 +1,604 @@
+// Package store provides SQLite-based persistence for ChirpCat.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/electroniccats/chirpcat/internal/core"
+	_ "github.com/mattn/go-sqlite3"
+)
+
+// Store holds the database connection and provides persistence methods.
+type Store struct {
+	db *sql.DB
+	mu sync.RWMutex
+}
+
+// New creates a new Store with the given database path.
+func New(dbPath string) (*Store, error) {
+	dir := filepath.Dir(dbPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create data directory: %w", err)
+	}
+
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %w", err)
+	}
+
+	store := &Store{db: db}
+	if err := store.createTables(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to create tables: %w", err)
+	}
+
+	return store, nil
+}
+
+// Close closes the database connection.
+func (s *Store) Close() error {
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
+}
+
+// createTables initializes the database schema.
+func (s *Store) createTables() error {
+	queries := []string{
+		`CREATE TABLE IF NOT EXISTS raw_packets (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			event_id TEXT NOT NULL UNIQUE,
+			timestamp DATETIME NOT NULL,
+			gateway_id TEXT NOT NULL,
+			backend_type TEXT NOT NULL,
+			gateway_vendor TEXT,
+			module_id TEXT,
+			radio_chain INTEGER,
+			channel_index INTEGER,
+			frequency_hz INTEGER NOT NULL,
+			bandwidth_hz INTEGER NOT NULL,
+			spreading_factor INTEGER NOT NULL,
+			coding_rate TEXT NOT NULL,
+			rssi INTEGER NOT NULL,
+			snr REAL NOT NULL,
+			status INTEGER NOT NULL,
+			raw_payload BLOB,
+			metadata TEXT,
+			source_address TEXT,
+			ingest_mode TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_raw_packets_timestamp ON raw_packets(timestamp)`,
+		`CREATE INDEX IF NOT EXISTS idx_raw_packets_gateway_id ON raw_packets(gateway_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_raw_packets_freq_sf ON raw_packets(frequency_hz, spreading_factor)`,
+
+		`CREATE TABLE IF NOT EXISTS packet_clusters (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			cluster_id TEXT NOT NULL UNIQUE,
+			frequency_hz INTEGER NOT NULL,
+			bandwidth_hz INTEGER NOT NULL,
+			spreading_factor INTEGER NOT NULL,
+			coding_rate TEXT NOT NULL,
+			first_seen DATETIME NOT NULL,
+			last_seen DATETIME NOT NULL,
+			packet_count INTEGER DEFAULT 0,
+			average_rssi REAL,
+			average_snr REAL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_clusters_freq_sf ON packet_clusters(frequency_hz, spreading_factor)`,
+
+		`CREATE TABLE IF NOT EXISTS detected_targets (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			target_id TEXT NOT NULL UNIQUE,
+			cluster_id TEXT NOT NULL,
+			label TEXT NOT NULL,
+			confidence REAL NOT NULL,
+			score INTEGER NOT NULL,
+			frequency_hz INTEGER NOT NULL,
+			spreading_factor INTEGER NOT NULL,
+			bandwidth_hz INTEGER NOT NULL,
+			coding_rate TEXT NOT NULL,
+			first_seen DATETIME NOT NULL,
+			last_seen DATETIME NOT NULL,
+			packet_count INTEGER DEFAULT 0,
+			average_rssi REAL,
+			average_snr REAL,
+			reason TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_targets_score ON detected_targets(score)`,
+		`CREATE INDEX IF NOT EXISTS idx_targets_last_seen ON detected_targets(last_seen)`,
+
+		`CREATE TABLE IF NOT EXISTS workers (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			worker_id TEXT NOT NULL UNIQUE,
+			name TEXT NOT NULL,
+			status TEXT NOT NULL,
+			capabilities TEXT,
+			bands_supported TEXT,
+			max_concurrent_tasks INTEGER DEFAULT 1,
+			current_tasks INTEGER DEFAULT 0,
+			last_heartbeat DATETIME NOT NULL,
+			registered_at DATETIME NOT NULL
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS tasks (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL UNIQUE,
+			type TEXT NOT NULL,
+			target_id TEXT,
+			worker_id TEXT,
+			status TEXT NOT NULL,
+			parameters TEXT,
+			created_at DATETIME NOT NULL,
+			started_at DATETIME,
+			completed_at DATETIME,
+			result TEXT,
+			error TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_worker ON tasks(worker_id)`,
+
+		`CREATE TABLE IF NOT EXISTS system_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			event_id TEXT NOT NULL UNIQUE,
+			event_type TEXT NOT NULL,
+			timestamp DATETIME NOT NULL,
+			message TEXT,
+			details TEXT
+		)`,
+	}
+
+	for _, q := range queries {
+		if _, err := s.db.Exec(q); err != nil {
+			return fmt.Errorf("schema error: %w", err)
+		}
+	}
+	return nil
+}
+
+// InsertPacket stores a raw packet event.
+func (s *Store) InsertPacket(event *core.PacketEvent) error {
+	if event.EventID == "" {
+		event.EventID = core.EventID(generateUUID())
+	}
+
+	metadataJSON, _ := json.Marshal(event.Metadata)
+
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO raw_packets (
+			event_id, timestamp, gateway_id, backend_type, gateway_vendor,
+			module_id, radio_chain, channel_index, frequency_hz, bandwidth_hz,
+			spreading_factor, coding_rate, rssi, snr, status, raw_payload, metadata, source_address, ingest_mode
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		event.EventID, event.Timestamp, event.GatewayID, string(event.BackendType),
+		event.GatewayVendor, event.ModuleID, event.RadioChain, event.ChannelIndex,
+		event.FrequencyHz, event.BandwidthHz, event.SpreadingFactor, event.CodingRate,
+		event.RSSI, event.SNR, int(event.Status), event.RawPayload, metadataJSON,
+		event.SourceAddress, event.IngestMode,
+	)
+	return err
+}
+
+// GetRecentPackets returns recent packets.
+func (s *Store) GetRecentPackets(ctx context.Context, limit int, before time.Time) ([]*core.PacketEvent, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT event_id, timestamp, gateway_id, backend_type, gateway_vendor,
+		 module_id, radio_chain, channel_index, frequency_hz, bandwidth_hz,
+		 spreading_factor, coding_rate, rssi, snr, status, raw_payload, metadata, source_address, ingest_mode
+		 FROM raw_packets WHERE timestamp < ? ORDER BY timestamp DESC LIMIT ?`,
+		before, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var events []*core.PacketEvent
+	for rows.Next() {
+		e := &core.PacketEvent{}
+		var backendType, metadata string
+		var rawPayload []byte
+		err := rows.Scan(&e.EventID, &e.Timestamp, &e.GatewayID, &backendType,
+			&e.GatewayVendor, &e.ModuleID, &e.RadioChain, &e.ChannelIndex,
+			&e.FrequencyHz, &e.BandwidthHz, &e.SpreadingFactor, &e.CodingRate,
+			&e.RSSI, &e.SNR, &e.Status, &rawPayload, &metadata, &e.SourceAddress, &e.IngestMode)
+		if err != nil {
+			continue
+		}
+		e.BackendType = core.GatewayBackendType(backendType)
+		e.RawPayload = rawPayload
+		if metadata != "" {
+			json.Unmarshal([]byte(metadata), &e.Metadata)
+		}
+		events = append(events, e)
+	}
+	return events, nil
+}
+
+// GetPacketClusters returns all clusters.
+func (s *Store) GetPacketClusters(ctx context.Context) ([]map[string]interface{}, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT cluster_id, frequency_hz, bandwidth_hz, spreading_factor, coding_rate,
+		 first_seen, last_seen, packet_count, average_rssi, average_snr
+		 FROM packet_clusters ORDER BY last_seen DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var clusters []map[string]interface{}
+	for rows.Next() {
+		c := map[string]interface{}{}
+		var clusterID, codingRate string
+		var freqHz, bwHz, sf int
+		var firstSeen, lastSeen time.Time
+		var packetCount int
+		var avgRSSI, avgSNR sql.NullFloat64
+		err := rows.Scan(&clusterID, &freqHz, &bwHz, &sf, &codingRate, &firstSeen, &lastSeen, &packetCount, &avgRSSI, &avgSNR)
+		if err != nil {
+			continue
+		}
+		c["cluster_id"] = clusterID
+		c["frequency_hz"] = freqHz
+		c["bandwidth_hz"] = bwHz
+		c["spreading_factor"] = sf
+		c["coding_rate"] = codingRate
+		c["first_seen"] = firstSeen
+		c["last_seen"] = lastSeen
+		c["packet_count"] = packetCount
+		if avgRSSI.Valid {
+			c["average_rssi"] = avgRSSI.Float64
+		}
+		if avgSNR.Valid {
+			c["average_snr"] = avgSNR.Float64
+		}
+		clusters = append(clusters, c)
+	}
+	return clusters, nil
+}
+
+// GetTargets returns all detected targets.
+func (s *Store) GetTargets(ctx context.Context) ([]map[string]interface{}, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT target_id, cluster_id, label, confidence, score, frequency_hz,
+		 spreading_factor, bandwidth_hz, coding_rate, first_seen, last_seen,
+		 packet_count, average_rssi, average_snr, reason
+		 FROM detected_targets ORDER BY score DESC, last_seen DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var targets []map[string]interface{}
+	for rows.Next() {
+		t := map[string]interface{}{}
+		var targetID, clusterID, label, codingRate, reason string
+		var confidence float64
+		var score, freqHz, sf, bwHz, packetCount int
+		var firstSeen, lastSeen time.Time
+		var avgRSSI, avgSNR sql.NullFloat64
+		err := rows.Scan(&targetID, &clusterID, &label, &confidence, &score,
+			&freqHz, &sf, &bwHz, &codingRate, &firstSeen, &lastSeen, &packetCount, &avgRSSI, &avgSNR, &reason)
+		if err != nil {
+			continue
+		}
+		t["target_id"] = targetID
+		t["cluster_id"] = clusterID
+		t["label"] = label
+		t["confidence"] = confidence
+		t["score"] = score
+		t["frequency_hz"] = freqHz
+		t["spreading_factor"] = sf
+		t["bandwidth_hz"] = bwHz
+		t["coding_rate"] = codingRate
+		t["first_seen"] = firstSeen
+		t["last_seen"] = lastSeen
+		t["packet_count"] = packetCount
+		t["reason"] = reason
+		if avgRSSI.Valid {
+			t["average_rssi"] = avgRSSI.Float64
+		}
+		if avgSNR.Valid {
+			t["average_snr"] = avgSNR.Float64
+		}
+		targets = append(targets, t)
+	}
+	return targets, nil
+}
+
+// InsertWorker registers a new worker.
+func (s *Store) InsertWorker(worker *core.Worker) error {
+	capsJSON, _ := json.Marshal(worker.Capabilities)
+	bandsJSON, _ := json.Marshal(worker.BandsSupported)
+	_, err := s.db.Exec(
+		`INSERT OR REPLACE INTO workers (worker_id, name, status, capabilities, bands_supported, max_concurrent_tasks, current_tasks, last_heartbeat, registered_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		worker.WorkerID, worker.Name, string(worker.Status),
+		capsJSON, bandsJSON, worker.MaxConcurrentTasks, worker.CurrentTasks,
+		worker.LastHeartbeat, worker.RegisteredAt,
+	)
+	return err
+}
+
+// GetWorkers returns all registered workers.
+func (s *Store) GetWorkers(ctx context.Context) ([]map[string]interface{}, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT worker_id, name, status, capabilities, bands_supported, max_concurrent_tasks, current_tasks, last_heartbeat, registered_at FROM workers ORDER BY last_heartbeat DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var workers []map[string]interface{}
+	for rows.Next() {
+		w := map[string]interface{}{}
+		var workerID, name, status string
+		var capsJSON, bandsJSON string
+		var maxTasks, currentTasks int
+		var lastHeartbeat, registeredAt time.Time
+		err := rows.Scan(&workerID, &name, &status, &capsJSON, &bandsJSON, &maxTasks, &currentTasks, &lastHeartbeat, &registeredAt)
+		if err != nil {
+			continue
+		}
+		w["worker_id"] = workerID
+		w["name"] = name
+		w["status"] = status
+		var caps, bands []string
+		json.Unmarshal([]byte(capsJSON), &caps)
+		json.Unmarshal([]byte(bandsJSON), &bands)
+		w["capabilities"] = caps
+		w["bands_supported"] = bands
+		w["max_concurrent_tasks"] = maxTasks
+		w["current_tasks"] = currentTasks
+		w["last_heartbeat"] = lastHeartbeat
+		w["registered_at"] = registeredAt
+		workers = append(workers, w)
+	}
+	return workers, nil
+}
+
+// GetWorker returns a worker by ID.
+func (s *Store) GetWorker(ctx context.Context, workerID string) (map[string]interface{}, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT worker_id, name, status, capabilities, bands_supported, max_concurrent_tasks, current_tasks, last_heartbeat, registered_at FROM workers WHERE worker_id = ?`,
+		workerID,
+	)
+	w := map[string]interface{}{}
+	var name, status string
+	var capsJSON, bandsJSON string
+	var maxTasks, currentTasks int
+	var lastHeartbeat, registeredAt time.Time
+	err := row.Scan(&workerID, &name, &status, &capsJSON, &bandsJSON, &maxTasks, &currentTasks, &lastHeartbeat, &registeredAt)
+	if err != nil {
+		return nil, err
+	}
+	w["worker_id"] = workerID
+	w["name"] = name
+	w["status"] = status
+	var caps, bands []string
+	json.Unmarshal([]byte(capsJSON), &caps)
+	json.Unmarshal([]byte(bandsJSON), &bands)
+	w["capabilities"] = caps
+	w["bands_supported"] = bands
+	w["max_concurrent_tasks"] = maxTasks
+	w["current_tasks"] = currentTasks
+	w["last_heartbeat"] = lastHeartbeat
+	w["registered_at"] = registeredAt
+	return w, nil
+}
+
+// GetTask returns a task by ID.
+func (s *Store) GetTask(taskID string) (*TaskInfo, error) {
+	row := s.db.QueryRow(`SELECT task_id, type, target_id, worker_id, status, parameters, created_at, started_at, completed_at, result, error FROM tasks WHERE task_id = ?`, taskID)
+	
+	task := &TaskInfo{}
+	var taskType, status string
+	var targetID, workerID, paramsJSON, resultJSON, errMsg sql.NullString
+	var createdAt time.Time
+	var startedAt, completedAt sql.NullTime
+	
+	err := row.Scan(&task.TaskID, &taskType, &targetID, &workerID, &status, &paramsJSON, &createdAt, &startedAt, &completedAt, &resultJSON, &errMsg)
+	if err != nil {
+		return nil, err
+	}
+	
+	task.Type = taskType
+	task.Status = status
+	task.CreatedAt = createdAt
+	
+	if targetID.Valid {
+		task.TargetID = targetID.String
+	}
+	if workerID.Valid {
+		task.WorkerID = workerID.String
+	}
+	if startedAt.Valid {
+		task.StartedAt = &startedAt.Time
+	}
+	if completedAt.Valid {
+		task.CompletedAt = &completedAt.Time
+	}
+	if errMsg.Valid {
+		task.Error = errMsg.String
+	}
+	if paramsJSON.Valid && paramsJSON.String != "" {
+		json.Unmarshal([]byte(paramsJSON.String), &task.Parameters)
+	}
+	
+	return task, nil
+}
+
+// TaskInfo holds task information returned by GetTask.
+type TaskInfo struct {
+	TaskID      string
+	Type        string
+	TargetID    string
+	WorkerID    string
+	Status      string
+	Parameters  map[string]interface{}
+	CreatedAt   time.Time
+	StartedAt   *time.Time
+	CompletedAt *time.Time
+	Error       string
+}
+
+// UpdateWorkerHeartbeat updates worker heartbeat time.
+func (s *Store) UpdateWorkerHeartbeat(workerID string) error {
+	_, err := s.db.Exec(`UPDATE workers SET last_heartbeat = ? WHERE worker_id = ?`, time.Now(), workerID)
+	return err
+}
+
+// UpdateWorkerStatus updates worker status.
+func (s *Store) UpdateWorkerStatus(workerID string, status core.WorkerStatus) error {
+	_, err := s.db.Exec(`UPDATE workers SET status = ? WHERE worker_id = ?`, string(status), workerID)
+	return err
+}
+
+// InsertTask creates a new task.
+func (s *Store) InsertTask(task *core.Task) error {
+	if task.TaskID == "" {
+		task.TaskID = generateUUID()
+	}
+	paramsJSON, _ := json.Marshal(task.Parameters)
+	_, err := s.db.Exec(
+		`INSERT OR REPLACE INTO tasks (task_id, type, target_id, worker_id, status, parameters, created_at, started_at, completed_at, result, error)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task.TaskID, string(task.Type), task.TargetID, task.WorkerID,
+		string(task.Status), paramsJSON, task.CreatedAt, task.StartedAt,
+		task.CompletedAt, task.Result, task.Error,
+	)
+	return err
+}
+
+// GetTasks returns tasks, optionally filtered by status.
+func (s *Store) GetTasks(ctx context.Context, status *core.TaskStatus) ([]map[string]interface{}, error) {
+	var rows *sql.Rows
+	var err error
+	if status != nil {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT task_id, type, target_id, worker_id, status, parameters, created_at, started_at, completed_at, result, error FROM tasks WHERE status = ? ORDER BY created_at DESC`,
+			string(*status),
+		)
+	} else {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT task_id, type, target_id, worker_id, status, parameters, created_at, started_at, completed_at, result, error FROM tasks ORDER BY created_at DESC`,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var tasks []map[string]interface{}
+	for rows.Next() {
+		t := map[string]interface{}{}
+		var taskID, taskType, status string
+		var targetID, workerID, paramsJSON, resultJSON, errMsg sql.NullString
+		var createdAt time.Time
+		var startedAt, completedAt sql.NullTime
+		err := rows.Scan(&taskID, &taskType, &targetID, &workerID, &status,
+			&paramsJSON, &createdAt, &startedAt, &completedAt, &resultJSON, &errMsg)
+		if err != nil {
+			continue
+		}
+		t["task_id"] = taskID
+		t["type"] = taskType
+		t["status"] = status
+		t["created_at"] = createdAt
+		if targetID.Valid {
+			t["target_id"] = targetID.String
+		}
+		if workerID.Valid {
+			t["worker_id"] = workerID.String
+		}
+		if startedAt.Valid {
+			t["started_at"] = startedAt.Time
+		}
+		if completedAt.Valid {
+			t["completed_at"] = completedAt.Time
+		}
+		if errMsg.Valid {
+			t["error"] = errMsg.String
+		}
+		tasks = append(tasks, t)
+	}
+	return tasks, nil
+}
+
+// UpdateTaskStatus updates task status and result.
+func (s *Store) UpdateTaskStatus(taskID string, status core.TaskStatus, result map[string]interface{}, errMsg string) error {
+	resultJSON, _ := json.Marshal(result)
+	var completedAt interface{}
+	if status == core.TaskCompleted || status == core.TaskFailed {
+		completedAt = time.Now()
+	}
+	_, err := s.db.Exec(
+		`UPDATE tasks SET status = ?, completed_at = ?, result = ?, error = ? WHERE task_id = ?`,
+		string(status), completedAt, resultJSON, errMsg, taskID,
+	)
+	return err
+}
+
+// UpdateTaskAssignment assigns a task to a worker.
+func (s *Store) UpdateTaskAssignment(taskID, workerID string, status core.TaskStatus) error {
+	_, err := s.db.Exec(
+		`UPDATE tasks SET worker_id = ?, status = ?, started_at = ? WHERE task_id = ?`,
+		workerID, string(status), time.Now(), taskID,
+	)
+	return err
+}
+
+// GetStats returns database statistics.
+func (s *Store) GetStats(ctx context.Context) (*Stats, error) {
+	stats := &Stats{}
+
+	row := s.db.QueryRow(`SELECT COUNT(*) FROM raw_packets`)
+	row.Scan(&stats.TotalPackets)
+
+	row = s.db.QueryRow(`SELECT COUNT(*) FROM raw_packets WHERE timestamp > ?`, time.Now().Add(-time.Hour))
+	row.Scan(&stats.PacketsLastHour)
+
+	row = s.db.QueryRow(`SELECT COUNT(*) FROM raw_packets WHERE timestamp > ?`, time.Now().Add(-24*time.Hour))
+	row.Scan(&stats.PacketsLastDay)
+
+	rows, _ := s.db.Query(`SELECT DISTINCT gateway_id FROM raw_packets`)
+	defer rows.Close()
+	for rows.Next() {
+		var gw string
+		rows.Scan(&gw)
+		stats.ActiveGateways = append(stats.ActiveGateways, gw)
+	}
+
+	row = s.db.QueryRow(`SELECT COUNT(*) FROM detected_targets`)
+	row.Scan(&stats.ActiveTargets)
+
+	row = s.db.QueryRow(`SELECT COUNT(*) FROM workers WHERE status = 'online'`)
+	row.Scan(&stats.ActiveWorkers)
+
+	return stats, nil
+}
+
+// Stats holds database statistics.
+type Stats struct {
+	TotalPackets    int64    `json:"total_packets"`
+	PacketsLastHour int64    `json:"packets_last_hour"`
+	PacketsLastDay  int64    `json:"packets_last_day"`
+	ActiveGateways  []string `json:"active_gateways"`
+	ActiveTargets   int64    `json:"active_targets"`
+	ActiveWorkers   int64    `json:"active_workers"`
+}
+
+// generateUUID creates a unique identifier.
+func generateUUID() string {
+	return fmt.Sprintf("%016x", time.Now().UnixNano())
+}
