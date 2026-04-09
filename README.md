@@ -1,33 +1,49 @@
 # ChirpCat
 
-LoRa/LoRaWAN discovery, classification, and orchestration. Real hardware only.
+LoRa/LoRaWAN discovery, classification, and orchestration platform. Real hardware only.
 
-## Location
+ChirpCat listens to LoRa traffic via a gateway backend, clusters packets by RF characteristics, scores and classifies targets, and dispatches follow/capture tasks to CatSniffer workers.
 
-`/home/wero1414/.openclaw/workspace/chirpcat`
-
-## Build
+## Quick Start
 
 ```bash
-cd chirpcat
+# Build
 ./scripts/build.sh
-`` echo "Build successful"
-        echo "Binaries:"
-        ls -la bin/
-        echo "  chirpcat"
-        echo "  chirpcat-worker-mock (removed)"
-        echo "  -config configs/chirpcat.yaml"
-        echo ""
-        echo "Quick start:"
-        echo "  ./bin/chirpcat -version"
-        echo "  ./bin/chirpcat -config configs/chirpcat.yaml"
-        echo ""
-        echo "API at http://localhost:8080"
-        echo "UI:  http://localhost:8081"
-    } else
-        echo "Build failed: $?"
-    fi
-}
 
-echo "Project complete. Build successful with real hardware backends."
-    echo "Run: ./bin/chirpcat -config configs/chirpcat.yaml"
+# Run
+./bin/chirpcat -config configs/chirpcat.yaml
+
+# API available at http://localhost:8080
+# UI  available at http://localhost:8081
+```
+
+## Installation
+
+See [docs/INSTALL.md](docs/INSTALL.md) for full installation instructions including systemd service setup.
+
+## Configuration
+
+Configuration is YAML-based. The default config at `configs/chirpcat.yaml` covers all options. See [docs/CONFIG.md](docs/CONFIG.md) for the full reference.
+
+## Gateway Backends
+
+| Backend | Status | Description |
+|---|---|---|
+| `semtech-udp` | Production ready | UDP packet forwarder protocol (port 1700) |
+| `concentratord` | Stub | ChirpStack Concentratord via ZeroMQ |
+| `basics-station` | Stub | LoRa Basics Station WebSocket LNS |
+| `semtech-hal` | Stub | Direct SX1302/SX1303 (requires libloragw) |
+
+See [docs/GATEWAY_BACKENDS.md](docs/GATEWAY_BACKENDS.md) for setup and comparison details.
+
+## API
+
+REST API documentation with endpoint examples: [docs/API.md](docs/API.md)
+
+## Worker Protocol
+
+CatSniffer workers register over a JSON message protocol. See [docs/WORKER_PROTOCOL.md](docs/WORKER_PROTOCOL.md) for the full spec.
+
+## License
+
+See [LICENSE](LICENSE).
