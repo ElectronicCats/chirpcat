@@ -76,10 +76,6 @@ jobs:
             -ldflags "-X main.Version=${VERSION} -X main.BuildDate=${BUILD_DATE} -X main.GitCommit=${GIT_COMMIT}" \
             -o bin/chirpcat-arm64 \
             ./cmd/chirpcat
-          go build \
-            -ldflags "-X main.Version=${VERSION} -X main.BuildDate=${BUILD_DATE} -X main.GitCommit=${GIT_COMMIT}" \
-            -o bin/chirpcat-worker-mock-arm64 \
-            ./cmd/chirpcat-worker-mock
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

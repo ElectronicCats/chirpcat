@@ -17,9 +17,5 @@ echo "Building ChirpCat ${VERSION} (commit: ${GIT_COMMIT})"
 echo "Building chirpcat..."
 go build -ldflags "${LDFLAGS}" -o bin/chirpcat ./cmd/chirpcat
 
-# Build mock worker
-echo "Building chirpcat-worker-mock..."
-go build -ldflags "${LDFLAGS}" -o bin/chirpcat-worker-mock ./cmd/chirpcat-worker-mock
-
 echo "Build complete!"
 ls -la bin/
