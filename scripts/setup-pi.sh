@@ -5,8 +5,6 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR="$(dirname "$SCRIPT_DIR")"
 PKT_FWD_DIR="$HOME/sx1302_hal"
-SPI_DEV="/dev/spidev0.0"
-RESET_GPIO=17
 
 echo "=== ChirpCat WisGate Setup (US915) ==="
 echo "Repo: $INSTALL_DIR"
@@ -46,26 +44,21 @@ PKT_FWD_BIN="$PKT_FWD_DIR/packet_forwarder"
 cp "$PKT_FWD_DIR/packet_forwarder/global_conf.json.sx1250.US915" \
    "$PKT_FWD_BIN/global_conf.json"
 
+# Override: point to localhost:1700 instead of Semtech defaults
 cat > "$PKT_FWD_BIN/local_conf.json" <<EOF
 {
-  "SX130x_conf": {
-    "spidev_path": "${SPI_DEV}",
-    "reset_pin": ${RESET_GPIO}
-  },
   "gateway_conf": {
     "gateway_ID": "AABBCCDDEE000001",
     "server_address": "127.0.0.1",
     "serv_port_up": 1700,
-    "serv_port_down": 1700,
-    "keepalive_interval": 10,
-    "stat_interval": 30,
-    "push_timeout_ms": 100,
-    "forward_crc_valid": true,
-    "forward_crc_error": false,
-    "forward_crc_disabled": false
+    "serv_port_down": 1700
   }
 }
 EOF
+
+# Copy Semtech's actual reset script
+cp "$PKT_FWD_DIR/tools/reset_lgw.sh" "$PKT_FWD_BIN/reset_lgw.sh"
+chmod +x "$PKT_FWD_BIN/reset_lgw.sh"
 
 # ── 4. Build ChirpCat ───────────────────────────────────────────────────────
 echo "[4/5] Building ChirpCat..."
