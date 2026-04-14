@@ -29,7 +29,13 @@ fi
 
 git checkout "${HAL_TAG}" 2>/dev/null || true
 
-# ── 2. Build libloragw ───────────────────────────────────────────────────
+# ── 2. Build libtools (tinymt32, required by libloragw) ──────────────────
+echo "Building libtools..."
+cd "${VENDOR_DIR}/libtools"
+make clean 2>/dev/null || true
+make
+
+# ── 3. Build libloragw ───────────────────────────────────────────────────
 echo "Building libloragw..."
 cd "${VENDOR_DIR}/libloragw"
 make clean 2>/dev/null || true
