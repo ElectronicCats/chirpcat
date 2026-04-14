@@ -81,10 +81,19 @@ const App = {
           el.innerHTML = '<span class="badge badge-warning">HAL Not Running</span>';
         } else {
           const bands = data.sub_bands || [];
-          const bandIndicators = bands.map(b =>
-            `<span class="badge ${b === data.current_subband ? 'badge-primary' : 'badge-secondary'}">SB${b}</span>`
-          ).join(' ');
-          el.innerHTML = `${bandIndicators} <span class="badge">${data.dwell_time_ms}ms dwell</span>`;
+          const hits = data.band_hits || [];
+          const locked = data.locked_band || 0;
+          const bandIndicators = bands.map((b, i) => {
+            let cls = 'badge-secondary';
+            if (locked === b) cls = 'badge-danger';
+            else if (b === data.current_subband) cls = 'badge-primary';
+            const count = hits[i] || 0;
+            return `<span class="badge ${cls}">SB${b}${count > 0 ? ' ('+count+')' : ''}</span>`;
+          }).join(' ');
+          const modeLabel = locked > 0
+            ? `<span class="badge badge-danger">LOCKED SB${locked}</span>`
+            : `<span class="badge badge-primary">Sweeping</span>`;
+          el.innerHTML = `${modeLabel} ${bandIndicators}`;
         }
       }
     } catch (e) {

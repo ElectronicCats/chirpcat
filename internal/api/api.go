@@ -479,8 +479,10 @@ func (a *API) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleGetSweep(w http.ResponseWriter, r *http.Request) {
 	sweepCfg := a.config.Gateway.SemtechHAL.Sweep
 
-	// Get current sub-band from the HAL backend status
+	// Get current sub-band and lock state from the HAL backend status
 	currentSubBand := 0
+	lockedBand := 0
+	var bandHits interface{}
 	backendActive := false
 	if a.gatewayMgr != nil {
 		for _, bs := range a.gatewayMgr.GetStatus() {
@@ -491,6 +493,12 @@ func (a *API) handleGetSweep(w http.ResponseWriter, r *http.Request) {
 						currentSubBand = val
 					}
 				}
+				if lb, ok := bs.BackendSpecific["locked_band"]; ok {
+					if val, ok := lb.(int); ok {
+						lockedBand = val
+					}
+				}
+				bandHits = bs.BackendSpecific["band_hits"]
 			}
 		}
 	}
@@ -500,14 +508,21 @@ func (a *API) handleGetSweep(w http.ResponseWriter, r *http.Request) {
 		bands = []int{1, 2, 3, 4, 5, 6, 7, 8}
 	}
 
+	mode := "sweeping"
+	if lockedBand > 0 {
+		mode = fmt.Sprintf("locked:SB%d", lockedBand)
+	}
+
 	a.respondJSON(w, http.StatusOK, map[string]interface{}{
-		"enabled":           sweepCfg.Enabled,
-		"backend_active":    backendActive,
-		"current_subband":   currentSubBand,
-		"dwell_time_ms":     sweepCfg.DwellTimeMs,
-		"pause_on_target_ms": sweepCfg.PauseOnTargetMs,
-		"sub_bands":         bands,
-		"backend":           a.config.Gateway.Backend,
+		"enabled":         sweepCfg.Enabled,
+		"backend_active":  backendActive,
+		"current_subband": currentSubBand,
+		"locked_band":     lockedBand,
+		"mode":            mode,
+		"dwell_time_ms":   sweepCfg.DwellTimeMs,
+		"sub_bands":       bands,
+		"band_hits":       bandHits,
+		"backend":         a.config.Gateway.Backend,
 	})
 }
 

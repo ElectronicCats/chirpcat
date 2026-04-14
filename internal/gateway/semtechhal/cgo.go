@@ -10,6 +10,29 @@ package semtechhal
 #include <loragw_hal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <fcntl.h>
+
+// Suppress libloragw's verbose C printf output during init/retune.
+static int saved_stdout = -1;
+static void suppress_stdout(void) {
+    fflush(stdout);
+    saved_stdout = dup(STDOUT_FILENO);
+    int devnull = open("/dev/null", O_WRONLY);
+    if (devnull >= 0) {
+        dup2(devnull, STDOUT_FILENO);
+        close(devnull);
+    }
+}
+static void restore_stdout(void) {
+    if (saved_stdout >= 0) {
+        fflush(stdout);
+        dup2(saved_stdout, STDOUT_FILENO);
+        close(saved_stdout);
+        saved_stdout = -1;
+    }
+}
 */
 import "C"
 import (
@@ -29,6 +52,22 @@ import (
 // maxRxPackets is the maximum number of packets lgw_receive can return at once.
 const maxRxPackets = 16
 
+// sweepState tracks the adaptive sweep engine's state.
+type sweepState struct {
+	// Per-sub-band packet counts since last reset.
+	bandHits [9]int // 1-indexed, [0] unused
+
+	// Which sub-band we're locked to (0 = not locked, sweeping).
+	lockedBand int
+
+	// How long we've been locked on the current band.
+	lockStart time.Time
+
+	// Number of consecutive sweeps with no packets on the locked band.
+	// Used to decide when to unlock.
+	dryStreak int
+}
+
 // Backend implements direct concentrator access via the SX1302/SX1303 HAL.
 type Backend struct {
 	cfg config.SemtechHALConfig
@@ -41,6 +80,8 @@ type Backend struct {
 
 	// Current sub-band the concentrator is tuned to (1-indexed).
 	currentSubBand int
+
+	sweep sweepState
 
 	mu     sync.RWMutex
 	cancel context.CancelFunc
@@ -94,7 +135,9 @@ func (b *Backend) Stop(ctx context.Context) error {
 	}
 	b.wg.Wait()
 
+	C.suppress_stdout()
 	ret := C.lgw_stop()
+	C.restore_stdout()
 	if ret != 0 {
 		log.Printf("[semtech-hal] lgw_stop warning: returned %d", ret)
 	}
@@ -120,6 +163,8 @@ func (b *Backend) Status() gateway.BackendStatus {
 			"com_path":        b.cfg.ComPath,
 			"sweep_enabled":   b.cfg.Sweep.Enabled,
 			"current_subband": b.currentSubBand,
+			"locked_band":     b.sweep.lockedBand,
+			"band_hits":       b.sweep.bandHits[1:], // 1-8
 		},
 	}
 }
@@ -211,7 +256,10 @@ func (b *Backend) configureAndStart(subBand int) error {
 	}
 
 	// ── Start ────────────────────────────────────────────────────────────
-	if ret := C.lgw_start(); ret != 0 {
+	C.suppress_stdout()
+	ret := C.lgw_start()
+	C.restore_stdout()
+	if ret != 0 {
 		return fmt.Errorf("lgw_start failed: %d", ret)
 	}
 
@@ -224,7 +272,9 @@ func (b *Backend) configureAndStart(subBand int) error {
 
 // retune stops the concentrator, reconfigures for a new sub-band, and restarts.
 func (b *Backend) retune(subBand int) error {
+	C.suppress_stdout()
 	ret := C.lgw_stop()
+	C.restore_stdout()
 	if ret != 0 {
 		return fmt.Errorf("lgw_stop failed during retune: %d", ret)
 	}
@@ -239,12 +289,34 @@ func (b *Backend) retune(subBand int) error {
 	return nil
 }
 
+// Adaptive sweep thresholds.
+const (
+	// lockThreshold: lock onto a sub-band after this many packets in one dwell.
+	lockThreshold = 2
+
+	// unlockDryStreaks: unlock after this many consecutive dwell periods with
+	// zero packets on the locked band.
+	unlockDryStreaks = 3
+
+	// rescanInterval: while locked, briefly sweep other bands at this interval
+	// to discover new targets.
+	rescanInterval = 2 * time.Minute
+)
+
 // receiveLoop continuously receives packets and handles sweep timing.
+// Adaptive strategy:
+//  1. Discovery: sweep all configured sub-bands round-robin.
+//  2. Lock: when >= lockThreshold packets arrive in one dwell, lock to that band.
+//  3. While locked: listen continuously. Every rescanInterval, do one quick
+//     sweep of the other bands then return to the locked band.
+//  4. Unlock: if unlockDryStreaks consecutive dwell periods produce 0 packets,
+//     resume full sweep.
 func (b *Backend) receiveLoop(ctx context.Context, eventChan chan<- *core.PacketEvent) {
 	defer b.wg.Done()
 
 	var rxPkts [maxRxPackets]C.struct_lgw_pkt_rx_s
-	dwellTimer := time.NewTimer(time.Duration(b.cfg.Sweep.DwellTimeMs) * time.Millisecond)
+	dwellMs := b.cfg.Sweep.DwellTimeMs
+	dwellTimer := time.NewTimer(time.Duration(dwellMs) * time.Millisecond)
 	if !b.cfg.Sweep.Enabled {
 		dwellTimer.Stop()
 	}
@@ -254,7 +326,6 @@ func (b *Backend) receiveLoop(ctx context.Context, eventChan chan<- *core.Packet
 		sweepBands = []int{1, 2, 3, 4, 5, 6, 7, 8}
 	}
 	sweepIdx := 0
-	// Find current sub-band in the sweep list
 	for i, sb := range sweepBands {
 		if sb == b.currentSubBand {
 			sweepIdx = i
@@ -262,25 +333,140 @@ func (b *Backend) receiveLoop(ctx context.Context, eventChan chan<- *core.Packet
 		}
 	}
 
+	// Packets received on the current band during this dwell period.
+	dwellPkts := 0
+
+	// Rescan ticker: while locked, periodically sweep other bands.
+	rescanTicker := time.NewTicker(rescanInterval)
+	rescanTicker.Stop() // only runs while locked
+
 	for {
 		select {
 		case <-ctx.Done():
+			rescanTicker.Stop()
 			return
 
+		case <-rescanTicker.C:
+			// While locked, do a quick one-pass sweep of other bands.
+			b.mu.Lock()
+			lockedBand := b.sweep.lockedBand
+			b.mu.Unlock()
+
+			if lockedBand == 0 {
+				continue
+			}
+
+			log.Printf("[sweep] Rescan: quick sweep while locked on SB%d", lockedBand)
+			for _, sb := range sweepBands {
+				if sb == lockedBand {
+					continue
+				}
+				b.mu.Lock()
+				if err := b.retune(sb); err != nil {
+					b.mu.Unlock()
+					log.Printf("[sweep] Rescan retune error: %v", err)
+					continue
+				}
+				b.mu.Unlock()
+
+				// Short dwell for discovery — just 2 seconds per band.
+				deadline := time.After(2 * time.Second)
+			rescanDwell:
+				for {
+					select {
+					case <-ctx.Done():
+						rescanTicker.Stop()
+						return
+					case <-deadline:
+						break rescanDwell
+					default:
+						n := C.lgw_receive(C.uint8_t(maxRxPackets), &rxPkts[0])
+						if n <= 0 {
+							time.Sleep(10 * time.Millisecond)
+							continue
+						}
+						for j := 0; j < int(n); j++ {
+							if event := b.parsePacket(&rxPkts[j]); event != nil {
+								select {
+								case eventChan <- event:
+									b.mu.Lock()
+									b.packetsReceived++
+									b.lastPacketTime = time.Now()
+									if sb >= 1 && sb <= 8 {
+										b.sweep.bandHits[sb]++
+									}
+									b.mu.Unlock()
+								case <-ctx.Done():
+									return
+								}
+							}
+						}
+					}
+				}
+			}
+
+			// Return to the locked band.
+			b.mu.Lock()
+			if err := b.retune(lockedBand); err != nil {
+				log.Printf("[sweep] Retune back to locked SB%d error: %v", lockedBand, err)
+			}
+			b.mu.Unlock()
+			log.Printf("[sweep] Rescan done, back on SB%d", lockedBand)
+
 		case <-dwellTimer.C:
-			// Time to hop to the next sub-band
+			b.mu.Lock()
+			currentBand := b.currentSubBand
+			locked := b.sweep.lockedBand
+			b.mu.Unlock()
+
+			if locked > 0 {
+				// We're locked — check if we should unlock.
+				if dwellPkts == 0 {
+					b.mu.Lock()
+					b.sweep.dryStreak++
+					streak := b.sweep.dryStreak
+					b.mu.Unlock()
+
+					if streak >= unlockDryStreaks {
+						log.Printf("[sweep] Unlocking from SB%d — %d dry dwells, resuming sweep",
+							locked, streak)
+						b.mu.Lock()
+						b.sweep.lockedBand = 0
+						b.sweep.dryStreak = 0
+						b.mu.Unlock()
+						rescanTicker.Stop()
+						// Fall through to normal sweep hop below
+					} else {
+						// Stay locked, reset dwell timer.
+						dwellPkts = 0
+						dwellTimer.Reset(time.Duration(dwellMs) * time.Millisecond)
+						continue
+					}
+				} else {
+					// Still receiving — stay locked.
+					b.mu.Lock()
+					b.sweep.dryStreak = 0
+					b.mu.Unlock()
+					dwellPkts = 0
+					dwellTimer.Reset(time.Duration(dwellMs) * time.Millisecond)
+					continue
+				}
+			}
+
+			// Normal sweep: hop to next band.
 			sweepIdx = (sweepIdx + 1) % len(sweepBands)
 			nextBand := sweepBands[sweepIdx]
+			_ = currentBand
 
 			b.mu.Lock()
 			err := b.retune(nextBand)
 			b.mu.Unlock()
-
 			if err != nil {
-				log.Printf("[semtech-hal] Retune error: %v", err)
-				// Try to continue on current band
+				log.Printf("[sweep] Retune error: %v", err)
 			}
-			dwellTimer.Reset(time.Duration(b.cfg.Sweep.DwellTimeMs) * time.Millisecond)
+
+			dwellPkts = 0
+			dwellTimer.Reset(time.Duration(dwellMs) * time.Millisecond)
 
 		default:
 			nbPkt := C.lgw_receive(C.uint8_t(maxRxPackets), &rxPkts[0])
@@ -289,12 +475,12 @@ func (b *Backend) receiveLoop(ctx context.Context, eventChan chan<- *core.Packet
 				continue
 			}
 
-			for i := 0; i < int(nbPkt); i++ {
+			received := int(nbPkt)
+			for i := 0; i < received; i++ {
 				event := b.parsePacket(&rxPkts[i])
 				if event == nil {
 					continue
 				}
-
 				select {
 				case eventChan <- event:
 					b.mu.Lock()
@@ -306,10 +492,31 @@ func (b *Backend) receiveLoop(ctx context.Context, eventChan chan<- *core.Packet
 				}
 			}
 
-			// If we received packets and pause-on-target is configured,
-			// reset the dwell timer to extend listening on this band.
-			if b.cfg.Sweep.Enabled && b.cfg.Sweep.PauseOnTargetMs > 0 && int(nbPkt) > 0 {
-				dwellTimer.Reset(time.Duration(b.cfg.Sweep.PauseOnTargetMs) * time.Millisecond)
+			dwellPkts += received
+
+			// Track per-band hits.
+			b.mu.Lock()
+			sb := b.currentSubBand
+			if sb >= 1 && sb <= 8 {
+				b.sweep.bandHits[sb] += received
+			}
+
+			// Auto-lock: if we just received enough packets and we're not
+			// already locked, lock onto this band.
+			if b.cfg.Sweep.Enabled && b.sweep.lockedBand == 0 && dwellPkts >= lockThreshold {
+				b.sweep.lockedBand = sb
+				b.sweep.lockStart = time.Now()
+				b.sweep.dryStreak = 0
+				b.mu.Unlock()
+
+				log.Printf("[sweep] LOCKED on SB%d — %d packets detected, staying here",
+					sb, dwellPkts)
+
+				// Stop the normal dwell timer (we're locked now, use longer dwell).
+				dwellTimer.Reset(time.Duration(dwellMs) * time.Millisecond)
+				rescanTicker.Reset(rescanInterval)
+			} else {
+				b.mu.Unlock()
 			}
 		}
 	}
