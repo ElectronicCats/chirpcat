@@ -75,6 +75,15 @@ echo "[4/4] Building ChirpCat..."
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data"
 cd "$INSTALL_DIR"
 
+# Clean up any stale vendor/ directory (sx1302_hal used to live there)
+if [ -d "$INSTALL_DIR/vendor/sx1302_hal" ]; then
+  rm -rf "$INSTALL_DIR/vendor/sx1302_hal"
+fi
+# Remove vendor/ entirely if empty — prevents Go from expecting module vendoring
+if [ -d "$INSTALL_DIR/vendor" ] && [ -z "$(ls -A "$INSTALL_DIR/vendor")" ]; then
+  rmdir "$INSTALL_DIR/vendor"
+fi
+
 if [ "$HAL" = "1" ]; then
   CGO_ENABLED=1 go build -tags semtechhal -o bin/chirpcat ./cmd/chirpcat
   CONFIG_BACKEND="semtech-hal"
