@@ -28,12 +28,16 @@ func New(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("failed to create data directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite3", dbPath)
+	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
 	store := &Store{db: db}
+	if err := store.migrateSchema(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to migrate schema: %w", err)
+	}
 	if err := store.createTables(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to create tables: %w", err)
@@ -47,6 +51,55 @@ func (s *Store) Close() error {
 	if s.db != nil {
 		return s.db.Close()
 	}
+	return nil
+}
+
+// migrateSchema adds columns that may be missing from older databases.
+func (s *Store) migrateSchema() error {
+	// Check which columns exist on raw_packets
+	rows, err := s.db.Query("PRAGMA table_info(raw_packets)")
+	if err != nil {
+		return nil // table doesn't exist yet, createTables will handle it
+	}
+	defer rows.Close()
+
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			continue
+		}
+		existing[name] = true
+	}
+
+	if len(existing) == 0 {
+		return nil // table doesn't exist yet
+	}
+
+	// Columns added after initial schema
+	migrations := []struct{ name, def string }{
+		{"lorawan_mtype", "TEXT"},
+		{"lorawan_dev_addr", "TEXT"},
+		{"lorawan_fcnt", "INTEGER"},
+		{"lorawan_fport", "INTEGER"},
+		{"lorawan_dev_eui", "TEXT"},
+		{"lorawan_join_eui", "TEXT"},
+		{"lorawan_mic", "TEXT"},
+	}
+
+	for _, m := range migrations {
+		if !existing[m.name] {
+			_, err := s.db.Exec(fmt.Sprintf("ALTER TABLE raw_packets ADD COLUMN %s %s", m.name, m.def))
+			if err != nil {
+				return fmt.Errorf("migration: add %s: %w", m.name, err)
+			}
+		}
+	}
+
 	return nil
 }
 

@@ -72,6 +72,10 @@ fi
 # ── 4. Build ChirpCat ───────────────────────────────────────────────────────
 echo "[4/4] Building ChirpCat..."
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data"
+# Ensure the current user owns these directories (they may have been
+# created by root via sudo or systemd in a previous run)
+chown "$USER:$(id -gn)" "$INSTALL_DIR/bin" "$INSTALL_DIR/data" 2>/dev/null || \
+  sudo chown "$USER:$(id -gn)" "$INSTALL_DIR/bin" "$INSTALL_DIR/data"
 cd "$INSTALL_DIR"
 
 # Clean up any stale vendor/ directory (sx1302_hal used to live there)
