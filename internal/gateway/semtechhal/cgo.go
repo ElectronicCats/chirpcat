@@ -292,7 +292,7 @@ func (b *Backend) retune(subBand int) error {
 // Adaptive sweep thresholds.
 const (
 	// lockThreshold: lock onto a sub-band after this many packets in one dwell.
-	lockThreshold = 2
+	lockThreshold = 1
 
 	// unlockDryStreaks: unlock after this many consecutive dwell periods with
 	// zero packets on the locked band.
