@@ -246,7 +246,7 @@ const App = {
                 <td>${p.snr.toFixed(1)} dB</td>
                 <td>${p.lorawan_mtype || '-'}</td>
                 <td><code>${p.lorawan_dev_addr || p.lorawan_dev_eui || '-'}</code></td>
-                <td>${p.raw_payload ? p.raw_payload.length : 0}</td>
+                <td>${p.raw_payload ? Math.ceil(p.raw_payload.length * 3 / 4) : 0}B</td>
               </tr>
             `).join('')}
           </tbody>
