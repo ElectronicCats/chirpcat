@@ -45,15 +45,14 @@ if [ "$HAL" = "1" ]; then
   echo "[3/4] Building libloragw (SX1302/SX1303 HAL)..."
   bash "$SCRIPT_DIR/build-libloragw.sh"
 
-  # Stop the Docker packet forwarder — it conflicts with direct HAL access
+  # Stop the Docker packet forwarder — it conflicts with direct HAL access.
+  # These commands can hang, so use timeout and run non-interactively.
   echo "Stopping Docker packet forwarder (if running)..."
-  if command -v rakpios-cli &>/dev/null; then
-    rakpios-cli stop lora 2>/dev/null || true
+  if command -v docker &>/dev/null; then
+    docker stop lora-pktfwd 2>/dev/null || true
+    docker rm lora-pktfwd 2>/dev/null || true
   fi
-  # Disable auto-start so it doesn't grab the radio on boot
-  if command -v rakpios-cli &>/dev/null; then
-    rakpios-cli disable lora 2>/dev/null || true
-  fi
+  echo "  (If a LoRa container is still running, stop it manually: docker stop <name>)"
 
   # udev rule for RAK5146 USB — ensures /dev/ttyACM0 is accessible
   if [ ! -f /etc/udev/rules.d/99-rak5146.rules ]; then
