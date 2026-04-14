@@ -9,7 +9,7 @@
 set -e
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VENDOR_DIR="${REPO_ROOT}/vendor/sx1302_hal"
+VENDOR_DIR="${REPO_ROOT}/third_party/sx1302_hal"
 HAL_REPO="https://github.com/Lora-net/sx1302_hal.git"
 HAL_TAG="V2.1.0"
 

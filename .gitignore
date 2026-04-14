@@ -16,7 +16,7 @@ coverage.*
 profile.cov
 
 # Vendor: sx1302_hal is cloned at build time by scripts/build-libloragw.sh
-vendor/sx1302_hal/
+third_party/sx1302_hal/
 
 # Go workspace file
 go.work

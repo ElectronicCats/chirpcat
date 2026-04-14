@@ -4,8 +4,8 @@
 package semtechhal
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../../../vendor/sx1302_hal/libloragw/inc
-#cgo LDFLAGS: -L${SRCDIR}/../../../vendor/sx1302_hal/libloragw -L${SRCDIR}/../../../vendor/sx1302_hal/libtools -lloragw -ltinymt32 -lrt -lm
+#cgo CFLAGS: -I${SRCDIR}/../../../third_party/sx1302_hal/libloragw/inc
+#cgo LDFLAGS: -L${SRCDIR}/../../../third_party/sx1302_hal/libloragw -L${SRCDIR}/../../../third_party/sx1302_hal/libtools -lloragw -ltinymt32 -lrt -lm
 
 #include <loragw_hal.h>
 #include <stdlib.h>
