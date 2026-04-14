@@ -158,6 +158,11 @@ func main() {
 
 			// Parse LoRaWAN MAC header
 			if len(event.RawPayload) >= 5 {
+				hdr := event.RawPayload
+				if len(hdr) > 12 {
+					hdr = hdr[:12]
+				}
+				log.Printf("[pkt] %d MHz raw[0:%d]=%X size=%d", event.FrequencyHz/1000000, len(hdr), hdr, len(event.RawPayload))
 				if frame, err := lorawan.Parse(event.RawPayload); err == nil {
 					event.LoRaWANMType = frame.MType.String()
 					event.LoRaWANDevAddr = frame.DevAddr
@@ -166,6 +171,7 @@ func main() {
 					event.LoRaWANDevEUI = frame.DevEUI
 					event.LoRaWANJoinEUI = frame.JoinEUI
 					event.LoRaWANMIC = frame.MIC
+					log.Printf("[pkt] parsed: MType=%s DevAddr=%s FCnt=%d", frame.MType, frame.DevAddr, frame.FCnt)
 				}
 			}
 
