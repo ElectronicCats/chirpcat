@@ -42,43 +42,9 @@ make -C "$PKT_FWD_DIR" all
 # Configure US915 sub-band 2 (903.9–905.3 MHz) → localhost
 PKT_FWD_BIN="$PKT_FWD_DIR/packet_forwarder"
 
-cat > "$PKT_FWD_BIN/global_conf.json" <<'GLOBALCONF'
-{
-  "SX130x_conf": {
-    "lorawan_public": true,
-    "clksrc": 0,
-    "antenna_gain": 0,
-    "radio_0": {
-      "enable": true,
-      "type": "SX1250",
-      "freq": 904300000,
-      "rssi_offset": -215.4,
-      "rssi_tcomp": {"coeff_a": 0, "coeff_b": 0, "coeff_c": 20.41, "coeff_d": 2162.56, "coeff_e": 0},
-      "tx_enable": true,
-      "tx_freq_min": 923000000,
-      "tx_freq_max": 928000000
-    },
-    "radio_1": {
-      "enable": true,
-      "type": "SX1250",
-      "freq": 905000000,
-      "rssi_offset": -215.4,
-      "rssi_tcomp": {"coeff_a": 0, "coeff_b": 0, "coeff_c": 20.41, "coeff_d": 2162.56, "coeff_e": 0},
-      "tx_enable": false
-    },
-    "chan_multiSF_0": {"enable": true, "radio": 0, "if": -400000},
-    "chan_multiSF_1": {"enable": true, "radio": 0, "if": -200000},
-    "chan_multiSF_2": {"enable": true, "radio": 0, "if":       0},
-    "chan_multiSF_3": {"enable": true, "radio": 0, "if":  200000},
-    "chan_multiSF_4": {"enable": true, "radio": 1, "if": -300000},
-    "chan_multiSF_5": {"enable": true, "radio": 1, "if": -100000},
-    "chan_multiSF_6": {"enable": true, "radio": 1, "if":  100000},
-    "chan_multiSF_7": {"enable": true, "radio": 1, "if":  300000},
-    "chan_Lora_std":  {"enable": true, "radio": 0, "if": 300000, "bandwidth": 500000, "spread_factor": 8, "implicit_hdr": false, "implicit_payload_length": 17, "implicit_crc_en": false, "implicit_coderate": 1},
-    "chan_FSK":       {"enable": false}
-  }
-}
-GLOBALCONF
+# Use Semtech's official US915 config for SX1250
+cp "$PKT_FWD_DIR/packet_forwarder/global_conf.json.sx1250.US915" \
+   "$PKT_FWD_BIN/global_conf.json"
 
 cat > "$PKT_FWD_BIN/local_conf.json" <<EOF
 {
