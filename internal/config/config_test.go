@@ -57,12 +57,20 @@ func TestSemtechUDPConfig_Defaults(t *testing.T) {
 func TestSemtechHALConfig_Defaults(t *testing.T) {
 	cfg := DefaultConfig()
 
-	if cfg.Gateway.SemtechHAL.SPIDevice != "/dev/spidev0.0" {
-		t.Errorf("expected SPIDevice /dev/spidev0.0, got %s", cfg.Gateway.SemtechHAL.SPIDevice)
+	if cfg.Gateway.SemtechHAL.ComType != "USB" {
+		t.Errorf("expected ComType USB, got %s", cfg.Gateway.SemtechHAL.ComType)
 	}
 
-	if len(cfg.Gateway.SemtechHAL.Channels) == 0 {
-		t.Error("expected at least one channel configured")
+	if cfg.Gateway.SemtechHAL.ComPath != "/dev/ttyACM0" {
+		t.Errorf("expected ComPath /dev/ttyACM0, got %s", cfg.Gateway.SemtechHAL.ComPath)
+	}
+
+	if !cfg.Gateway.SemtechHAL.Sweep.Enabled {
+		t.Error("expected sweep enabled by default")
+	}
+
+	if cfg.Gateway.SemtechHAL.Sweep.DwellTimeMs != 3000 {
+		t.Errorf("expected DwellTimeMs 3000, got %d", cfg.Gateway.SemtechHAL.Sweep.DwellTimeMs)
 	}
 }
 

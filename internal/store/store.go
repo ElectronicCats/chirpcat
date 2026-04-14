@@ -73,11 +73,20 @@ func (s *Store) createTables() error {
 			raw_payload BLOB,
 			metadata TEXT,
 			source_address TEXT,
-			ingest_mode TEXT
+			ingest_mode TEXT,
+			lorawan_mtype TEXT,
+			lorawan_dev_addr TEXT,
+			lorawan_fcnt INTEGER,
+			lorawan_fport INTEGER,
+			lorawan_dev_eui TEXT,
+			lorawan_join_eui TEXT,
+			lorawan_mic TEXT
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_raw_packets_timestamp ON raw_packets(timestamp)`,
 		`CREATE INDEX IF NOT EXISTS idx_raw_packets_gateway_id ON raw_packets(gateway_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_raw_packets_freq_sf ON raw_packets(frequency_hz, spreading_factor)`,
+		`CREATE INDEX IF NOT EXISTS idx_raw_packets_dev_addr ON raw_packets(lorawan_dev_addr)`,
+		`CREATE INDEX IF NOT EXISTS idx_raw_packets_mtype ON raw_packets(lorawan_mtype)`,
 
 		`CREATE TABLE IF NOT EXISTS packet_clusters (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -171,17 +180,25 @@ func (s *Store) InsertPacket(event *core.PacketEvent) error {
 
 	metadataJSON, _ := json.Marshal(event.Metadata)
 
+	var fport interface{}
+	if event.LoRaWANFPort != nil {
+		fport = int(*event.LoRaWANFPort)
+	}
+
 	_, err := s.db.Exec(
 		`INSERT OR IGNORE INTO raw_packets (
 			event_id, timestamp, gateway_id, backend_type, gateway_vendor,
 			module_id, radio_chain, channel_index, frequency_hz, bandwidth_hz,
-			spreading_factor, coding_rate, rssi, snr, status, raw_payload, metadata, source_address, ingest_mode
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			spreading_factor, coding_rate, rssi, snr, status, raw_payload, metadata, source_address, ingest_mode,
+			lorawan_mtype, lorawan_dev_addr, lorawan_fcnt, lorawan_fport, lorawan_dev_eui, lorawan_join_eui, lorawan_mic
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		event.EventID, event.Timestamp, event.GatewayID, string(event.BackendType),
 		event.GatewayVendor, event.ModuleID, event.RadioChain, event.ChannelIndex,
 		event.FrequencyHz, event.BandwidthHz, event.SpreadingFactor, event.CodingRate,
 		event.RSSI, event.SNR, int(event.Status), event.RawPayload, metadataJSON,
 		event.SourceAddress, event.IngestMode,
+		event.LoRaWANMType, event.LoRaWANDevAddr, event.LoRaWANFCnt, fport,
+		event.LoRaWANDevEUI, event.LoRaWANJoinEUI, event.LoRaWANMIC,
 	)
 	return err
 }
@@ -191,7 +208,8 @@ func (s *Store) GetRecentPackets(ctx context.Context, limit int, before time.Tim
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT event_id, timestamp, gateway_id, backend_type, gateway_vendor,
 		 module_id, radio_chain, channel_index, frequency_hz, bandwidth_hz,
-		 spreading_factor, coding_rate, rssi, snr, status, raw_payload, metadata, source_address, ingest_mode
+		 spreading_factor, coding_rate, rssi, snr, status, raw_payload, metadata, source_address, ingest_mode,
+		 lorawan_mtype, lorawan_dev_addr, lorawan_fcnt, lorawan_fport, lorawan_dev_eui, lorawan_join_eui, lorawan_mic
 		 FROM raw_packets WHERE timestamp < ? ORDER BY timestamp DESC LIMIT ?`,
 		before, limit,
 	)
@@ -205,10 +223,15 @@ func (s *Store) GetRecentPackets(ctx context.Context, limit int, before time.Tim
 		e := &core.PacketEvent{}
 		var backendType, metadata string
 		var rawPayload []byte
+		var lorawanMType, lorawanDevAddr, lorawanDevEUI, lorawanJoinEUI, lorawanMIC sql.NullString
+		var lorawanFCnt sql.NullInt64
+		var lorawanFPort sql.NullInt64
 		err := rows.Scan(&e.EventID, &e.Timestamp, &e.GatewayID, &backendType,
 			&e.GatewayVendor, &e.ModuleID, &e.RadioChain, &e.ChannelIndex,
 			&e.FrequencyHz, &e.BandwidthHz, &e.SpreadingFactor, &e.CodingRate,
-			&e.RSSI, &e.SNR, &e.Status, &rawPayload, &metadata, &e.SourceAddress, &e.IngestMode)
+			&e.RSSI, &e.SNR, &e.Status, &rawPayload, &metadata, &e.SourceAddress, &e.IngestMode,
+			&lorawanMType, &lorawanDevAddr, &lorawanFCnt, &lorawanFPort,
+			&lorawanDevEUI, &lorawanJoinEUI, &lorawanMIC)
 		if err != nil {
 			continue
 		}
@@ -216,6 +239,28 @@ func (s *Store) GetRecentPackets(ctx context.Context, limit int, before time.Tim
 		e.RawPayload = rawPayload
 		if metadata != "" {
 			json.Unmarshal([]byte(metadata), &e.Metadata)
+		}
+		if lorawanMType.Valid {
+			e.LoRaWANMType = lorawanMType.String
+		}
+		if lorawanDevAddr.Valid {
+			e.LoRaWANDevAddr = lorawanDevAddr.String
+		}
+		if lorawanFCnt.Valid {
+			e.LoRaWANFCnt = uint16(lorawanFCnt.Int64)
+		}
+		if lorawanFPort.Valid {
+			v := uint8(lorawanFPort.Int64)
+			e.LoRaWANFPort = &v
+		}
+		if lorawanDevEUI.Valid {
+			e.LoRaWANDevEUI = lorawanDevEUI.String
+		}
+		if lorawanJoinEUI.Valid {
+			e.LoRaWANJoinEUI = lorawanJoinEUI.String
+		}
+		if lorawanMIC.Valid {
+			e.LoRaWANMIC = lorawanMIC.String
 		}
 		events = append(events, e)
 	}
@@ -313,6 +358,122 @@ func (s *Store) GetTargets(ctx context.Context) ([]map[string]interface{}, error
 		targets = append(targets, t)
 	}
 	return targets, nil
+}
+
+// InsertTarget stores a detected target.
+func (s *Store) InsertTarget(target *core.Target, clusterID string) error {
+	_, err := s.db.Exec(
+		`INSERT OR REPLACE INTO detected_targets (
+			target_id, cluster_id, label, confidence, score, frequency_hz,
+			spreading_factor, bandwidth_hz, coding_rate, first_seen, last_seen,
+			packet_count, average_rssi, average_snr, reason
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		target.TargetID, clusterID, string(target.Label), target.Confidence, target.Score,
+		target.FrequencyHz, target.SpreadingFactor, target.BandwidthHz, target.CodingRate,
+		target.FirstSeen, target.LastSeen, target.PacketCount,
+		target.AverageRSSI, target.AverageSNR, target.Reason,
+	)
+	return err
+}
+
+// GetTarget returns a single target by ID.
+func (s *Store) GetTarget(ctx context.Context, targetID string) (map[string]interface{}, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT target_id, cluster_id, label, confidence, score, frequency_hz,
+		 spreading_factor, bandwidth_hz, coding_rate, first_seen, last_seen,
+		 packet_count, average_rssi, average_snr, reason
+		 FROM detected_targets WHERE target_id = ?`, targetID,
+	)
+	t := map[string]interface{}{}
+	var targetIDOut, clusterID, label, codingRate, reason string
+	var confidence float64
+	var score, freqHz, sf, bwHz, packetCount int
+	var firstSeen, lastSeen time.Time
+	var avgRSSI, avgSNR sql.NullFloat64
+	err := row.Scan(&targetIDOut, &clusterID, &label, &confidence, &score,
+		&freqHz, &sf, &bwHz, &codingRate, &firstSeen, &lastSeen, &packetCount, &avgRSSI, &avgSNR, &reason)
+	if err != nil {
+		return nil, err
+	}
+	t["target_id"] = targetIDOut
+	t["cluster_id"] = clusterID
+	t["label"] = label
+	t["confidence"] = confidence
+	t["score"] = score
+	t["frequency_hz"] = freqHz
+	t["spreading_factor"] = sf
+	t["bandwidth_hz"] = bwHz
+	t["coding_rate"] = codingRate
+	t["first_seen"] = firstSeen
+	t["last_seen"] = lastSeen
+	t["packet_count"] = packetCount
+	t["reason"] = reason
+	if avgRSSI.Valid {
+		t["average_rssi"] = avgRSSI.Float64
+	}
+	if avgSNR.Valid {
+		t["average_snr"] = avgSNR.Float64
+	}
+	return t, nil
+}
+
+// UpdateTargetLabel updates a target's label.
+func (s *Store) UpdateTargetLabel(targetID string, label string) error {
+	_, err := s.db.Exec(`UPDATE detected_targets SET label = ? WHERE target_id = ?`, label, targetID)
+	return err
+}
+
+// GetPacket returns a single packet by event ID.
+func (s *Store) GetPacket(ctx context.Context, eventID string) (*core.PacketEvent, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT event_id, timestamp, gateway_id, backend_type, gateway_vendor,
+		 module_id, radio_chain, channel_index, frequency_hz, bandwidth_hz,
+		 spreading_factor, coding_rate, rssi, snr, status, raw_payload, metadata, source_address, ingest_mode,
+		 lorawan_mtype, lorawan_dev_addr, lorawan_fcnt, lorawan_fport, lorawan_dev_eui, lorawan_join_eui, lorawan_mic
+		 FROM raw_packets WHERE event_id = ?`, eventID,
+	)
+	e := &core.PacketEvent{}
+	var backendType, metadata string
+	var rawPayload []byte
+	var lorawanMType, lorawanDevAddr, lorawanDevEUI, lorawanJoinEUI, lorawanMIC sql.NullString
+	var lorawanFCnt, lorawanFPort sql.NullInt64
+	err := row.Scan(&e.EventID, &e.Timestamp, &e.GatewayID, &backendType,
+		&e.GatewayVendor, &e.ModuleID, &e.RadioChain, &e.ChannelIndex,
+		&e.FrequencyHz, &e.BandwidthHz, &e.SpreadingFactor, &e.CodingRate,
+		&e.RSSI, &e.SNR, &e.Status, &rawPayload, &metadata, &e.SourceAddress, &e.IngestMode,
+		&lorawanMType, &lorawanDevAddr, &lorawanFCnt, &lorawanFPort,
+		&lorawanDevEUI, &lorawanJoinEUI, &lorawanMIC)
+	if err != nil {
+		return nil, err
+	}
+	e.BackendType = core.GatewayBackendType(backendType)
+	e.RawPayload = rawPayload
+	if metadata != "" {
+		json.Unmarshal([]byte(metadata), &e.Metadata)
+	}
+	if lorawanMType.Valid {
+		e.LoRaWANMType = lorawanMType.String
+	}
+	if lorawanDevAddr.Valid {
+		e.LoRaWANDevAddr = lorawanDevAddr.String
+	}
+	if lorawanFCnt.Valid {
+		e.LoRaWANFCnt = uint16(lorawanFCnt.Int64)
+	}
+	if lorawanFPort.Valid {
+		v := uint8(lorawanFPort.Int64)
+		e.LoRaWANFPort = &v
+	}
+	if lorawanDevEUI.Valid {
+		e.LoRaWANDevEUI = lorawanDevEUI.String
+	}
+	if lorawanJoinEUI.Valid {
+		e.LoRaWANJoinEUI = lorawanJoinEUI.String
+	}
+	if lorawanMIC.Valid {
+		e.LoRaWANMIC = lorawanMIC.String
+	}
+	return e, nil
 }
 
 // InsertWorker registers a new worker.

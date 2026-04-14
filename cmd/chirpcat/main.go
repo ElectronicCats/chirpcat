@@ -16,10 +16,11 @@ import (
 	"github.com/electroniccats/chirpcat/internal/detector"
 	"github.com/electroniccats/chirpcat/internal/dispatch"
 	"github.com/electroniccats/chirpcat/internal/gateway"
-	"github.com/electroniccats/chirpcat/internal/gateway/semtechudp"
-	"github.com/electroniccats/chirpcat/internal/gateway/semtechhal"
-	"github.com/electroniccats/chirpcat/internal/gateway/concentratord"
 	"github.com/electroniccats/chirpcat/internal/gateway/basicsstation"
+	"github.com/electroniccats/chirpcat/internal/gateway/concentratord"
+	"github.com/electroniccats/chirpcat/internal/gateway/semtechhal"
+	"github.com/electroniccats/chirpcat/internal/gateway/semtechudp"
+	"github.com/electroniccats/chirpcat/internal/lorawan"
 	"github.com/electroniccats/chirpcat/internal/store"
 	"github.com/electroniccats/chirpcat/internal/ui"
 )
@@ -84,7 +85,8 @@ func main() {
 	case "semtech-hal":
 		halBackend := semtechhal.New(cfg.Gateway.SemtechHAL)
 		gatewayMgr.Register(halBackend)
-		log.Printf("Registered Semtech HAL backend (SPI: %s)", cfg.Gateway.SemtechHAL.SPIDevice)
+		log.Printf("Registered Semtech HAL backend (%s: %s, sweep=%v)",
+			cfg.Gateway.SemtechHAL.ComType, cfg.Gateway.SemtechHAL.ComPath, cfg.Gateway.SemtechHAL.Sweep.Enabled)
 
 	case "concentratord":
 		concBackend := concentratord.New(cfg.Gateway.Concentratord)
@@ -125,7 +127,7 @@ func main() {
 
 	log.Printf("Dispatcher started (transmit enabled: %v)", cfg.Dispatcher.TransmitEnabled)
 
-	apiServer := api.NewAPI(cfg, db, gatewayMgr)
+	apiServer := api.NewAPI(cfg, db, gatewayMgr, dispatcher)
 	if err := apiServer.Start(ctx); err != nil {
 		log.Fatalf("Failed to start API server: %v", err)
 	}
@@ -154,6 +156,19 @@ func main() {
 		case event := <-eventChan:
 			packetsProcessed++
 
+			// Parse LoRaWAN MAC header
+			if len(event.RawPayload) >= 5 {
+				if frame, err := lorawan.Parse(event.RawPayload); err == nil {
+					event.LoRaWANMType = frame.MType.String()
+					event.LoRaWANDevAddr = frame.DevAddr
+					event.LoRaWANFCnt = frame.FCnt
+					event.LoRaWANFPort = frame.FPort
+					event.LoRaWANDevEUI = frame.DevEUI
+					event.LoRaWANJoinEUI = frame.JoinEUI
+					event.LoRaWANMIC = frame.MIC
+				}
+			}
+
 			if err := db.InsertPacket(event); err != nil {
 				log.Printf("Error storing packet: %v", err)
 			}
@@ -172,6 +187,31 @@ func main() {
 				targetEvent.Target.TargetID,
 				targetEvent.Target.Score,
 				targetEvent.Target.Label)
+
+			// Auto-dispatch follow_target task if enabled and workers are available
+			if cfg.Dispatcher.AutoDispatch && cfg.Dispatcher.Enabled {
+				available := dispatcher.GetAvailableWorkers()
+				if len(available) > 0 {
+					task := &core.Task{
+						TaskID:   fmt.Sprintf("auto-%d", time.Now().UnixNano()),
+						Type:     core.TaskFollowTarget,
+						TargetID: targetEvent.Target.TargetID,
+						Status:   core.TaskPending,
+						Parameters: map[string]interface{}{
+							"frequency_hz":     targetEvent.Target.FrequencyHz,
+							"spreading_factor": targetEvent.Target.SpreadingFactor,
+							"bandwidth_hz":     targetEvent.Target.BandwidthHz,
+							"coding_rate":      targetEvent.Target.CodingRate,
+						},
+						CreatedAt: time.Now(),
+					}
+					if err := dispatcher.SubmitTask(task); err != nil {
+						log.Printf("Auto-dispatch failed for target %s: %v", targetEvent.Target.TargetID, err)
+					} else {
+						log.Printf("Auto-dispatched follow_target task for %s", targetEvent.Target.TargetID)
+					}
+				}
+			}
 
 		case dispatchEvent := <-dispatcher.Events():
 			log.Printf("Dispatch event: %s", dispatchEvent.Type)

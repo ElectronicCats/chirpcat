@@ -1,3 +1,5 @@
+//go:build !semtechhal
+
 // Package semtechhal provides direct SX1302/SX1303 concentrator access via libloragw.
 // Build with -tags semtechhal to enable cgo bindings (requires libloragw installed).
 package semtechhal
@@ -17,8 +19,6 @@ import (
 type Backend struct {
 	cfg             config.SemtechHALConfig
 	running         bool
-	spiDevice       string
-	resetPin        int
 	packetsReceived uint64
 	packetsDropped  uint64
 	startTime       time.Time
@@ -30,11 +30,7 @@ type Backend struct {
 
 // New creates a new Semtech HAL backend.
 func New(cfg config.SemtechHALConfig) *Backend {
-	return &Backend{
-		cfg:       cfg,
-		spiDevice: cfg.SPIDevice,
-		resetPin:  cfg.ResetPin,
-	}
+	return &Backend{cfg: cfg}
 }
 
 // Name returns the backend identifier.
@@ -68,9 +64,10 @@ func (b *Backend) Status() gateway.BackendStatus {
 		StartTime:       b.startTime,
 		LastPacketTime:  b.lastPacketTime,
 		BackendSpecific: map[string]interface{}{
-			"spi_device": b.spiDevice,
-			"reset_pin":  b.resetPin,
-			"note":       "requires -tags semtechhal and libloragw",
+			"com_type":      b.cfg.ComType,
+			"com_path":      b.cfg.ComPath,
+			"sweep_enabled": b.cfg.Sweep.Enabled,
+			"note":          "requires -tags semtechhal and libloragw",
 		},
 	}
 }

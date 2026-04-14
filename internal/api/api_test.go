@@ -14,7 +14,7 @@ func TestNewAPI(t *testing.T) {
 		},
 	}
 
-	api := NewAPI(cfg, nil, nil)
+	api := NewAPI(cfg, nil, nil, nil)
 	if api == nil {
 		t.Fatal("expected API instance, got nil")
 	}
@@ -28,7 +28,7 @@ func TestAPI_Routes(t *testing.T) {
 		},
 	}
 
-	api := NewAPI(cfg, nil, nil)
+	api := NewAPI(cfg, nil, nil, nil)
 	if api.router == nil {
 		t.Error("expected router to be initialized")
 	}

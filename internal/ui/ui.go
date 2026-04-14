@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -37,10 +39,16 @@ func New(cfg *config.Config, store *store.Store) *UI {
 
 // Start begins serving the UI.
 func (u *UI) Start(ctx context.Context) error {
+	if !u.config.UI.Enabled {
+		return nil
+	}
+
 	u.setupRoutes()
 
-	// UI listens on port 8081 (API is on 8080)
-	addr := ":8081"
+	addr := u.config.UI.ListenAddress
+	if addr == "" {
+		addr = "0.0.0.0:8081"
+	}
 	u.server = &http.Server{
 		Addr:    addr,
 		Handler: u.router,
@@ -86,9 +94,17 @@ func (u *UI) setupRoutes() {
 
 // proxyAPI forwards API requests to the main API server.
 func (u *UI) proxyAPI(w http.ResponseWriter, r *http.Request) {
-	// Simple proxy to localhost:8080
-	targetURL := "http://localhost:8080" + r.URL.Path
-	http.Redirect(w, r, targetURL, http.StatusTemporaryRedirect)
+	apiAddr := u.config.API.ListenAddress
+	if apiAddr == "" {
+		apiAddr = "0.0.0.0:8080"
+	}
+	target, err := url.Parse("http://" + apiAddr)
+	if err != nil {
+		http.Error(w, "internal proxy error", http.StatusInternalServerError)
+		return
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ServeHTTP(w, r)
 }
 
 // handleIndex renders the dashboard home page.

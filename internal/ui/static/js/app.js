@@ -44,7 +44,10 @@ const App = {
       } else if (this.currentPage === 'targets') {
         this.fetchTargets();
       }
+      this.fetchSweepStatus();
     }, 5000);
+    // Initial sweep fetch
+    this.fetchSweepStatus();
   },
 
   updateStats(stats) {
@@ -64,6 +67,29 @@ const App = {
   async fetchAPI(endpoint) {
     const response = await fetch(`/api/v1${endpoint}`);
     return response.json();
+  },
+
+  async fetchSweepStatus() {
+    try {
+      const data = await this.fetchAPI('/sweep');
+      this.sweepData = data;
+      const el = document.getElementById('sweep-status');
+      if (el) {
+        if (!data.enabled || data.backend !== 'semtech-hal') {
+          el.innerHTML = '<span class="badge badge-secondary">Sweep Off</span>';
+        } else if (!data.backend_active) {
+          el.innerHTML = '<span class="badge badge-warning">HAL Not Running</span>';
+        } else {
+          const bands = data.sub_bands || [];
+          const bandIndicators = bands.map(b =>
+            `<span class="badge ${b === data.current_subband ? 'badge-primary' : 'badge-secondary'}">SB${b}</span>`
+          ).join(' ');
+          el.innerHTML = `${bandIndicators} <span class="badge">${data.dwell_time_ms}ms dwell</span>`;
+        }
+      }
+    } catch (e) {
+      // Sweep endpoint may not exist if backend is UDP-only
+    }
   },
 
   async fetchPackets() {
@@ -150,6 +176,13 @@ const App = {
         </div>
       </div>
 
+      <div class="card">
+        <div class="card-header">
+          <h3>Frequency Sweep</h3>
+        </div>
+        <div id="sweep-status"><span class="badge badge-secondary">Loading...</span></div>
+      </div>
+
       <div class="grid grid-2">
         <div class="card">
           <div class="card-header">
@@ -187,6 +220,8 @@ const App = {
               <th>BW</th>
               <th>RSSI</th>
               <th>SNR</th>
+              <th>MType</th>
+              <th>DevAddr</th>
               <th>Size</th>
             </tr>
           </thead>
@@ -200,6 +235,8 @@ const App = {
                 <td>${p.bandwidth_hz / 1000} kHz</td>
                 <td class="${this.rssiClass(p.rssi)}">${p.rssi} dBm</td>
                 <td>${p.snr.toFixed(1)} dB</td>
+                <td>${p.lorawan_mtype || '-'}</td>
+                <td><code>${p.lorawan_dev_addr || p.lorawan_dev_eui || '-'}</code></td>
                 <td>${p.raw_payload ? p.raw_payload.length : 0}</td>
               </tr>
             `).join('')}

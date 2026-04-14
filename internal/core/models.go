@@ -86,6 +86,15 @@ type PacketEvent struct {
 
 	// IngestMode indicates how this packet was received
 	IngestMode string `json:"ingest_mode,omitempty"`
+
+	// LoRaWAN parsed fields (populated by lorawan.Parse)
+	LoRaWANMType   string `json:"lorawan_mtype,omitempty"`
+	LoRaWANDevAddr string `json:"lorawan_dev_addr,omitempty"`
+	LoRaWANFCnt    uint16 `json:"lorawan_fcnt,omitempty"`
+	LoRaWANFPort   *uint8 `json:"lorawan_fport,omitempty"`
+	LoRaWANDevEUI  string `json:"lorawan_dev_eui,omitempty"`
+	LoRaWANJoinEUI string `json:"lorawan_join_eui,omitempty"`
+	LoRaWANMIC     string `json:"lorawan_mic,omitempty"`
 }
 
 // PacketCluster represents a cluster of packets with similar RF characteristics.

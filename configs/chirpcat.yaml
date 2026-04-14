@@ -5,6 +5,7 @@ core:
   database_path: "./data/chirpcat.db"
 
 gateway:
+  # backend: "semtech-udp" for Docker packet forwarder, "semtech-hal" for direct radio
   backend: "semtech-udp"
 
   semtech_udp:
@@ -12,6 +13,20 @@ gateway:
     listen_port: 1700
     gateway_id_override: ""
     allow_multiple_gateways: true
+
+  semtech_hal:
+    com_type: "USB"           # USB for RAK5146 USB, SPI for RAK5146 SPI
+    com_path: "/dev/ttyACM0"  # /dev/ttyACM0 (USB) or /dev/spidev0.0 (SPI)
+    reset_pin: -1             # GPIO pin for reset, -1 = not used (USB handles internally)
+    gateway_id: ""
+    rssi_offset: -215.4
+    rssi_temp_comp_enabled: true
+    fixed_sub_band: 1         # Sub-band when sweep is disabled (1-8)
+    sweep:
+      enabled: true
+      dwell_time_ms: 3000     # Listen time per sub-band in ms
+      sub_bands: []           # Empty = all 8 sub-bands
+      pause_on_target_ms: 10000  # Pause sweep when target detected
 
 detector:
   cluster_window_minutes: 5
@@ -30,6 +45,7 @@ dispatcher:
   heartbeat_timeout_seconds: 60
   max_retries: 3
   transmit_enabled: false
+  auto_dispatch: false
 
 logging:
   level: "info"

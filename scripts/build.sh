@@ -13,9 +13,18 @@ LDFLAGS="-X main.Version=${VERSION} \
 
 echo "Building ChirpCat ${VERSION} (commit: ${GIT_COMMIT})"
 
-# Build main binary
-echo "Building chirpcat..."
-go build -ldflags "${LDFLAGS}" -o bin/chirpcat ./cmd/chirpcat
+# Build with or without direct HAL support
+TAGS=""
+if [ "${HAL:-0}" = "1" ]; then
+    TAGS="-tags semtechhal"
+    echo "Building with SX1302/SX1303 HAL support (CGO required)..."
+    export CGO_ENABLED=1
+else
+    echo "Building without HAL (UDP packet forwarder mode)..."
+fi
+
+mkdir -p bin
+go build ${TAGS} -ldflags "${LDFLAGS}" -o bin/chirpcat ./cmd/chirpcat
 
 echo "Build complete!"
 ls -la bin/

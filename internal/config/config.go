@@ -10,12 +10,19 @@ import (
 
 // Config represents the complete ChirpCat configuration.
 type Config struct {
-	Core      CoreConfig      `yaml:"core"`
-	Gateway   GatewayConfig   `yaml:"gateway"`
-	Detector  DetectorConfig  `yaml:"detector"`
-	API       APIConfig       `yaml:"api"`
+	Core       CoreConfig       `yaml:"core"`
+	Gateway    GatewayConfig    `yaml:"gateway"`
+	Detector   DetectorConfig   `yaml:"detector"`
+	API        APIConfig        `yaml:"api"`
 	Dispatcher DispatcherConfig `yaml:"dispatcher"`
-	Logging   LoggingConfig   `yaml:"logging"`
+	Logging    LoggingConfig    `yaml:"logging"`
+	UI         UIConfig         `yaml:"ui"`
+}
+
+// UIConfig contains web dashboard settings.
+type UIConfig struct {
+	ListenAddress string `yaml:"listen_address"`
+	Enabled       bool   `yaml:"enabled"`
 }
 
 // CoreConfig contains core application settings.
@@ -44,24 +51,55 @@ type SemtechUDPConfig struct {
 
 // SemtechHALConfig contains settings for direct SX1302/SX1303 concentrator access.
 type SemtechHALConfig struct {
-	SPIDevice     string          `yaml:"spi_device"`
-	ResetPin      int             `yaml:"reset_pin"`
-	ConfigPath    string          `yaml:"config_path"`
-	GatewayID     string          `yaml:"gateway_id"`
-	Channels      []ChannelConfig `yaml:"channels"`
+	// ComType selects the host-to-concentrator link: "USB" or "SPI".
+	// RAK5146 USB uses "USB" with ComPath "/dev/ttyACM0".
+	// RAK5146 SPI uses "SPI" with ComPath "/dev/spidev0.0".
+	ComType string `yaml:"com_type"`
+
+	// ComPath is the device path for the concentrator.
+	ComPath string `yaml:"com_path"`
+
+	// ResetPin is the GPIO pin number for hardware reset (SPI mode only).
+	// USB variants handle reset internally via the STM32 bridge MCU.
+	ResetPin int `yaml:"reset_pin"`
+
+	// GatewayID is the 16-hex-char EUI reported in packet events.
+	GatewayID string `yaml:"gateway_id"`
+
+	// Sweep controls whether ChirpCat cycles through sub-bands automatically.
+	Sweep SweepConfig `yaml:"sweep"`
+
+	// FixedSubBand pins reception to a single sub-band (1-8) when sweep is
+	// disabled. 0 means sub-band 1.
+	FixedSubBand int `yaml:"fixed_sub_band"`
+
+	// RSSIOffset is a board-level RSSI correction in dB (e.g. -215.4 for
+	// RAK5146). Applied to every received packet.
+	RSSIOffset float64 `yaml:"rssi_offset"`
+
+	// RSSITempCompEnabled turns on the SX1302 internal temperature-based
+	// RSSI compensation.
+	RSSITempCompEnabled bool `yaml:"rssi_temp_comp_enabled"`
 }
 
-// ChannelConfig contains per-channel configuration.
-type ChannelConfig struct {
-	Enabled        bool   `yaml:"enabled"`
-	FrequencyHz    uint64 `yaml:"frequency_hz"`
-	SpreadingFactor int   `yaml:"spreading_factor"`
-	BandwidthKHz   int    `yaml:"bandwidth_khz"`
-	RSSIOffset     float64 `yaml:"rssi_offset"`
-	FrequencyOffset float64 `yaml:"frequency_offset"`
-	TxEnable       bool   `yaml:"tx_enable"`
-	TxFreqMinHz    uint64 `yaml:"tx_freq_min_hz"`
-	TxFreqMaxHz    uint64 `yaml:"tx_freq_max_hz"`
+// SweepConfig controls the frequency-hopping sweep across US915 sub-bands.
+type SweepConfig struct {
+	// Enabled turns the sweep engine on. When false, the concentrator stays
+	// on FixedSubBand.
+	Enabled bool `yaml:"enabled"`
+
+	// DwellTimeMs is how long (in milliseconds) to listen on each sub-band
+	// before hopping. Must be long enough to receive at least one full
+	// LoRa frame at the slowest data rate. Minimum practical value ~2000ms.
+	DwellTimeMs int `yaml:"dwell_time_ms"`
+
+	// SubBands lists which sub-bands (1-8) to include in the sweep.
+	// Empty list means all 8.
+	SubBands []int `yaml:"sub_bands"`
+
+	// PauseOnTargetMs is how long to pause the sweep and stay on a sub-band
+	// when a target is detected. 0 means no pause (keep sweeping).
+	PauseOnTargetMs int `yaml:"pause_on_target_ms"`
 }
 
 // ConcentratordConfig contains settings for ChirpStack Concentratord integration.
@@ -104,10 +142,11 @@ type APIConfig struct {
 
 // DispatcherConfig contains worker task dispatcher settings.
 type DispatcherConfig struct {
-	Enabled                bool `yaml:"enabled"`
+	Enabled                 bool `yaml:"enabled"`
 	HeartbeatTimeoutSeconds int  `yaml:"heartbeat_timeout_seconds"`
-	MaxRetries             int  `yaml:"max_retries"`
-	TransmitEnabled        bool `yaml:"transmit_enabled"`
+	MaxRetries              int  `yaml:"max_retries"`
+	TransmitEnabled         bool `yaml:"transmit_enabled"`
+	AutoDispatch            bool `yaml:"auto_dispatch"`
 }
 
 // LoggingConfig contains logging settings.
@@ -134,11 +173,19 @@ func DefaultConfig() *Config {
 				AllowMultipleGateways: true,
 			},
 			SemtechHAL: SemtechHALConfig{
-				SPIDevice:  "/dev/spidev0.0",
-				ResetPin:   17,
-				ConfigPath: "/etc/chirpcat/global_conf.json",
-				GatewayID:  "",
-				Channels:   defaultChannels(),
+				ComType:             "USB",
+				ComPath:             "/dev/ttyACM0",
+				ResetPin:            -1,
+				GatewayID:           "",
+				RSSIOffset:          -215.4,
+				RSSITempCompEnabled: true,
+				FixedSubBand:        1,
+				Sweep: SweepConfig{
+					Enabled:         true,
+					DwellTimeMs:     3000,
+					SubBands:        nil, // all 8
+					PauseOnTargetMs: 10000,
+				},
 			},
 			Concentratord: ConcentratordConfig{
 				EventURL:   "ipc:///tmp/concentratord_event",
@@ -176,21 +223,13 @@ func DefaultConfig() *Config {
 			Format: "json",
 			Output: "stdout",
 		},
+		UI: UIConfig{
+			ListenAddress: "0.0.0.0:8081",
+			Enabled:       true,
+		},
 	}
 }
 
-func defaultChannels() []ChannelConfig {
-	return []ChannelConfig{
-		{Enabled: true, FrequencyHz: 902300000, SpreadingFactor: 7, BandwidthKHz: 125, RSSIOffset: -166.0},
-		{Enabled: true, FrequencyHz: 902500000, SpreadingFactor: 7, BandwidthKHz: 125, RSSIOffset: -166.0},
-		{Enabled: true, FrequencyHz: 902700000, SpreadingFactor: 7, BandwidthKHz: 125, RSSIOffset: -166.0},
-		{Enabled: true, FrequencyHz: 902900000, SpreadingFactor: 7, BandwidthKHz: 125, RSSIOffset: -166.0},
-		{Enabled: true, FrequencyHz: 903100000, SpreadingFactor: 7, BandwidthKHz: 125, RSSIOffset: -166.0},
-		{Enabled: true, FrequencyHz: 903300000, SpreadingFactor: 7, BandwidthKHz: 125, RSSIOffset: -166.0},
-		{Enabled: true, FrequencyHz: 903500000, SpreadingFactor: 7, BandwidthKHz: 125, RSSIOffset: -166.0},
-		{Enabled: true, FrequencyHz: 903700000, SpreadingFactor: 7, BandwidthKHz: 125, RSSIOffset: -166.0},
-	}
-}
 
 // Load reads configuration from a YAML file.
 func Load(path string) (*Config, error) {

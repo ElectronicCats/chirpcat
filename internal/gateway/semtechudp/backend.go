@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"sync"
 	"time"
@@ -24,21 +25,10 @@ const (
 	tokenPushData = 0x00
 	tokenPushAck  = 0x01
 	tokenPullData = 0x02
-	tokenPullResp = 0x04
+	tokenPullAck  = 0x04
+	tokenPullResp = 0x03
 	tokenTXAck    = 0x05
 )
-
-// BackendStatus contains runtime status information for a backend.
-type BackendStatus struct {
-	Name            string                 `json:"name"`
-	Running         bool                   `json:"running"`
-	PacketsReceived uint64                 `json:"packets_received"`
-	PacketsDropped  uint64                 `json:"packets_dropped"`
-	StartTime       time.Time              `json:"start_time"`
-	LastPacketTime  time.Time              `json:"last_packet_time"`
-	ErrorMessage    string                 `json:"error_message,omitempty"`
-	BackendSpecific map[string]interface{} `json:"backend_specific,omitempty"`
-}
 
 // Backend implements the Semtech UDP packet forwarder protocol.
 type Backend struct {
@@ -154,7 +144,7 @@ func (b *Backend) receiveLoop(ctx context.Context, eventChan chan<- *core.Packet
 			sourceAddr = addr.String()
 		}
 
-		events, err := b.parsePacket(buf[:n], sourceAddr)
+		events, err := b.parsePacket(buf[:n], sourceAddr, addr)
 		if err != nil {
 			b.mu.Lock()
 			b.packetsDropped++
@@ -177,36 +167,38 @@ func (b *Backend) receiveLoop(ctx context.Context, eventChan chan<- *core.Packet
 }
 
 // parsePacket parses a Semtech UDP packet into normalized events.
-func (b *Backend) parsePacket(data []byte, sourceAddr string) ([]*core.PacketEvent, error) {
+func (b *Backend) parsePacket(data []byte, sourceAddr string, addr *net.UDPAddr) ([]*core.PacketEvent, error) {
 	if len(data) < 4 {
 		return nil, fmt.Errorf("packet too short: %d bytes", len(data))
 	}
 
 	version := data[0]
-	token := data[1]
-	_ = binary.BigEndian.Uint16(data[2:4])
+	token := binary.BigEndian.Uint16(data[1:3])
+	identifier := data[3]
 
 	var gatewayID []byte
+	var jsonData []byte
 	if version == protocolVersion2 {
 		if len(data) < 12 {
 			return nil, fmt.Errorf("v2 packet too short: %d bytes", len(data))
 		}
 		gatewayID = data[4:12]
-		data = data[12:]
+		jsonData = data[12:]
 	} else {
-		data = data[4:]
+		jsonData = data[4:]
 	}
 
-	switch token {
+	switch identifier {
 	case tokenPushData:
-		return b.parsePushData(data, gatewayID, sourceAddr, version)
+		b.sendPushAck(token, addr)
+		return b.parsePushData(jsonData, gatewayID, sourceAddr, version)
 	case tokenPullData:
-		go b.sendPullResp(gatewayID)
+		b.sendPullAck(token, addr)
 		return nil, nil
 	case tokenTXAck:
 		return nil, nil
 	default:
-		return nil, fmt.Errorf("unknown token: 0x%02x", token)
+		return nil, fmt.Errorf("unknown identifier: 0x%02x", identifier)
 	}
 }
 
@@ -228,18 +220,36 @@ func (b *Backend) parsePushData(data []byte, gatewayID []byte, sourceAddr string
 			Size uint16  `json:"size"`
 			Data string  `json:"data"`
 		} `json:"rxpk"`
+		Stat *struct {
+			Time string  `json:"time"`
+			Rxnb uint32  `json:"rxnb"`
+			Rxok uint32  `json:"rxok"`
+			Rxfw uint32  `json:"rxfw"`
+			Dwnb uint32  `json:"dwnb"`
+			Txnb uint32  `json:"txnb"`
+			Temp float64 `json:"temp"`
+		} `json:"stat"`
 	}
 
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, fmt.Errorf("failed to parse JSON: %w", err)
 	}
 
-	var events []*core.PacketEvent
-
 	gwID := ""
 	if gatewayID != nil {
 		gwID = fmt.Sprintf("%016X", gatewayID)
 	}
+
+	if payload.Stat != nil {
+		log.Printf("[semtech-udp] Gateway %s stat: rxnb=%d rxok=%d rxfw=%d temp=%.1f°C",
+			gwID, payload.Stat.Rxnb, payload.Stat.Rxok, payload.Stat.Rxfw, payload.Stat.Temp)
+	}
+
+	if len(payload.RXPK) == 0 {
+		return nil, nil
+	}
+
+	var events []*core.PacketEvent
 	if b.cfg.GatewayIDOverride != "" {
 		gwID = b.cfg.GatewayIDOverride
 	}
@@ -313,25 +323,42 @@ func parseDataRate(datr string) (int, uint32) {
 	return sf, bw
 }
 
-// sendPullResp sends a PULL_RESP to a gateway.
-func (b *Backend) sendPullResp(gatewayID []byte) {
+// sendPushAck sends a PUSH_ACK to the forwarder.
+func (b *Backend) sendPushAck(token uint16, addr *net.UDPAddr) {
+	if addr == nil {
+		return
+	}
 	b.mu.RLock()
 	conn := b.conn
 	b.mu.RUnlock()
-
 	if conn == nil {
 		return
 	}
 
-	resp := make([]byte, 12)
-	resp[0] = protocolVersion2
-	resp[1] = tokenPullResp
-	binary.BigEndian.PutUint16(resp[2:4], 0)
-	if len(gatewayID) == 8 {
-		copy(resp[4:12], gatewayID)
+	ack := make([]byte, 4)
+	ack[0] = protocolVersion2
+	binary.BigEndian.PutUint16(ack[1:3], token)
+	ack[3] = tokenPushAck
+	conn.WriteToUDP(ack, addr)
+}
+
+// sendPullAck sends a PULL_ACK to the forwarder.
+func (b *Backend) sendPullAck(token uint16, addr *net.UDPAddr) {
+	if addr == nil {
+		return
 	}
-	resp = append(resp, []byte(`{"txpk":{}}`)...)
-	conn.Write(resp)
+	b.mu.RLock()
+	conn := b.conn
+	b.mu.RUnlock()
+	if conn == nil {
+		return
+	}
+
+	ack := make([]byte, 4)
+	ack[0] = protocolVersion2
+	binary.BigEndian.PutUint16(ack[1:3], token)
+	ack[3] = tokenPullAck
+	conn.WriteToUDP(ack, addr)
 }
 
 // generateEventID creates a unique event ID.

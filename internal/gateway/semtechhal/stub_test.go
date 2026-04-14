@@ -1,3 +1,5 @@
+//go:build !semtechhal
+
 package semtechhal
 
 import (
@@ -10,9 +12,9 @@ import (
 
 func TestNew(t *testing.T) {
 	cfg := config.SemtechHALConfig{
-		SPIDevice:  "/dev/spidev0.0",
-		ResetPin:   17,
-		GatewayID:  "test-gateway",
+		ComType:   "USB",
+		ComPath:   "/dev/ttyACM0",
+		GatewayID: "test-gateway",
 	}
 
 	b := New(cfg)
@@ -27,8 +29,8 @@ func TestNew(t *testing.T) {
 
 func TestBackend_Status(t *testing.T) {
 	cfg := config.SemtechHALConfig{
-		SPIDevice: "/dev/spidev0.0",
-		ResetPin:  17,
+		ComType: "USB",
+		ComPath: "/dev/ttyACM0",
 	}
 
 	b := New(cfg)
@@ -45,8 +47,8 @@ func TestBackend_Status(t *testing.T) {
 
 func TestBackend_Start_ReturnsError(t *testing.T) {
 	cfg := config.SemtechHALConfig{
-		SPIDevice: "/dev/spidev0.0",
-		ResetPin:  17,
+		ComType: "USB",
+		ComPath: "/dev/ttyACM0",
 	}
 
 	b := New(cfg)
@@ -61,8 +63,8 @@ func TestBackend_Start_ReturnsError(t *testing.T) {
 
 func TestBackend_Stop(t *testing.T) {
 	cfg := config.SemtechHALConfig{
-		SPIDevice: "/dev/spidev0.0",
-		ResetPin:  17,
+		ComType: "USB",
+		ComPath: "/dev/ttyACM0",
 	}
 
 	b := New(cfg)

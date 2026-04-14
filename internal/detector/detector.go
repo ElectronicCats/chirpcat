@@ -68,6 +68,23 @@ func (d *Detector) Start(ctx context.Context, packetChan <-chan *core.PacketEven
 			}
 		}
 	}()
+
+	// Cluster expiry goroutine
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-childCtx.Done():
+				return
+			case <-ticker.C:
+				d.expireClusters()
+			}
+		}
+	}()
+
 	return nil
 }
 
@@ -96,6 +113,14 @@ func (d *Detector) processPacket(ctx context.Context, packet *core.PacketEvent) 
 	if d.shouldPromoteToTarget(state) {
 		target := d.createTarget(state)
 		state.scored = true
+
+		// Persist target to database
+		if d.store != nil {
+			if err := d.store.InsertTarget(target, clusterKey); err != nil {
+				// Log but don't block the pipeline
+				fmt.Printf("[detector] failed to persist target: %v\n", err)
+			}
+		}
 
 		select {
 		case d.TargetEvents <- &TargetEvent{
@@ -278,7 +303,8 @@ func (d *Detector) determineLabel(state *clusterState) core.TargetLabel {
 
 	if d.config.JoinDetectionEnabled {
 		for _, pkt := range state.packets {
-			if len(pkt.RawPayload) >= 12 && len(pkt.RawPayload) <= 17 {
+			// Use parsed LoRaWAN MType if available
+			if pkt.LoRaWANMType == "JoinRequest" || pkt.LoRaWANMType == "JoinAccept" || pkt.LoRaWANMType == "RejoinRequest" {
 				label = core.LabelPossibleJoin
 				break
 			}
@@ -359,4 +385,22 @@ func (d *Detector) GetClusters() map[string]*clusterState {
 		result[k] = v
 	}
 	return result
+}
+
+// expireClusters removes clusters that haven't received packets within the configured window.
+func (d *Detector) expireClusters() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	window := time.Duration(d.config.ClusterWindowMinutes) * time.Minute
+	if window == 0 {
+		window = 5 * time.Minute
+	}
+	cutoff := time.Now().Add(-window)
+
+	for key, state := range d.clusters {
+		if state.lastUpdated.Before(cutoff) {
+			delete(d.clusters, key)
+		}
+	}
 }
