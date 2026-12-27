@@ -1,0 +1,18 @@
+[
+{"phy":"40f17dbe4900020001954378762b11ff0d","mtype":"Unconfirmed Data Up","dev_addr":"49be7df1","fctrl":0,"fcnt":2,"fopts":"","fport":1,"frm_payload":"95437876","adr":false,"adr_ack_req":false,"ack":false,"fpending":false,"mic":"2b11ff0d"},
+{"phy":"40f17dbe49000300012a3518af","mtype":"Unconfirmed Data Up","dev_addr":"49be7df1","fctrl":0,"fcnt":3,"fopts":"","fport":1,"frm_payload":"","adr":false,"adr_ack_req":false,"ack":false,"fpending":false,"mic":"2a3518af"},
+{"phy":"60f17dbe4920020001f9d65d27","mtype":"Unconfirmed Data Down","dev_addr":"49be7df1","fctrl":32,"fcnt":2,"fopts":"","fport":1,"frm_payload":"","adr":false,"adr_ack_req":false,"ack":true,"fpending":false,"mic":"f9d65d27"},
+{"phy":"0039363463336913aa05693574323831338ef1c1d5ec6c","mtype":"Join Request","join_eui":"aa13693363343639","dev_eui":"3331383274356905","dev_nonce":61838,"mic":"c1d5ec6c"},
+{"phy":"20386337ccbbaae7cd2c010000d9d0a6e7","mtype":"Join Accept","mic":"d9d0a6e7"},
+{"phy":"40f17dbe490004000155332de41a11adc072553544429ce7787707d1c316e027e7e5e334263376affb8aa17ad30075293f28dea8a20af3c5e7","mtype":"Unconfirmed Data Up","dev_addr":"49be7df1","fctrl":0,"fcnt":4,"fopts":"","fport":1,"frm_payload":"55332de41a11adc072553544429ce7787707d1c316e027e7e5e334263376affb8aa17ad30075293f28dea8a2","adr":false,"adr_ack_req":false,"ack":false,"fpending":false,"mic":"0af3c5e7"},
+{"phy":"40da1b012680ffff0a4c9426146035582e46","mtype":"Unconfirmed Data Up","dev_addr":"26011bda","fctrl":128,"fcnt":65535,"fopts":"","fport":10,"frm_payload":"4c94261460","adr":true,"adr_ack_req":false,"ack":false,"fpending":false,"mic":"35582e46"},
+{"phy":"80da1b0126c00201dfb2fc81b65f","mtype":"Confirmed Data Up","dev_addr":"26011bda","fctrl":192,"fcnt":258,"fopts":"","fport":223,"frm_payload":"b2","adr":true,"adr_ack_req":true,"ack":false,"fpending":false,"mic":"fc81b65f"},
+{"phy":"40da1b0126220700030702e9fa85d77660","mtype":"Unconfirmed Data Up","dev_addr":"26011bda","fctrl":34,"fcnt":7,"fopts":"0307","fport":2,"frm_payload":"e9fa","adr":false,"adr_ack_req":false,"ack":true,"fpending":false,"mic":"85d77660"},
+{"phy":"40da1b01260f0800020306070809101112131415161718deadbeef","mtype":"Unconfirmed Data Up","dev_addr":"26011bda","fctrl":15,"fcnt":8,"fopts":"020306070809101112131415161718","fport":null,"frm_payload":"","adr":false,"adr_ack_req":false,"ack":false,"fpending":false,"mic":"deadbeef"},
+{"phy":"a0da1b012630341201a021b82335","mtype":"Confirmed Data Down","dev_addr":"26011bda","fctrl":48,"fcnt":4660,"fopts":"","fport":1,"frm_payload":"a0","adr":false,"adr_ack_req":false,"ack":true,"fpending":true,"mic":"21b82335"},
+{"phy":"60da1b01268201000605cafef00d","mtype":"Unconfirmed Data Down","dev_addr":"26011bda","fctrl":130,"fcnt":1,"fopts":"0605","fport":null,"frm_payload":"","adr":true,"adr_ack_req":false,"ack":false,"fpending":false,"mic":"cafef00d"},
+{"phy":"80da1b0126002a0001020304","mtype":"Confirmed Data Up","dev_addr":"26011bda","fctrl":0,"fcnt":42,"fopts":"","fport":null,"frm_payload":"","adr":false,"adr_ack_req":false,"ack":false,"fpending":false,"mic":"01020304"},
+{"phy":"4001000000000000001f5113a5429f","mtype":"Unconfirmed Data Up","dev_addr":"00000001","fctrl":0,"fcnt":0,"fopts":"","fport":0,"frm_payload":"1f51","adr":false,"adr_ack_req":false,"ack":false,"fpending":false,"mic":"13a5429f"},
+{"phy":"00010000d07ed5b3703c2b1a000ba304000100f0cb7bd6","mtype":"Join Request","join_eui":"70b3d57ed0000001","dev_eui":"0004a30b001a2b3c","dev_nonce":1,"mic":"f0cb7bd6"},
+{"phy":"0000000000000000008899aabbccddeeff00ff20ede424","mtype":"Join Request","join_eui":"0000000000000000","dev_eui":"ffeeddccbbaa9988","dev_nonce":65280,"mic":"20ede424"}
+]

@@ -146,6 +146,14 @@ func US915IFOffsets() [8]int32 {
 	}
 }
 
+// US915LoRaStdIFOffset returns the IF offset, relative to the RF chain 0
+// centre, of the 500 kHz uplink channel of a sub-band (channels 64-71, used
+// for DR4). RF chain 0 is centred 300 kHz above the first 125 kHz channel of
+// the sub-band and the 500 kHz channel is 700 kHz above it.
+func US915LoRaStdIFOffset() int32 {
+	return 400000
+}
+
 // US915IFRFChain returns which RF chain (0 or 1) each IF channel uses.
 func US915IFRFChain() [8]uint8 {
 	return [8]uint8{0, 0, 0, 0, 1, 1, 1, 1}
