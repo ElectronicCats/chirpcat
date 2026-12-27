@@ -106,6 +106,7 @@ func (s *Store) migrateSchema() error {
 // createTables initializes the database schema.
 func (s *Store) createTables() error {
 	queries := []string{
+		subBandListenSchema,
 		`CREATE TABLE IF NOT EXISTS raw_packets (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			event_id TEXT NOT NULL UNIQUE,
@@ -318,6 +319,59 @@ func (s *Store) GetRecentPackets(ctx context.Context, limit int, before time.Tim
 		events = append(events, e)
 	}
 	return events, nil
+}
+
+// ForEachPacket calls fn for every stored packet, oldest first. Only the
+// fields needed to analyse a packet are loaded: the event ID, timestamp,
+// radio parameters, CRC status and raw payload.
+func (s *Store) ForEachPacket(ctx context.Context, fn func(*core.PacketEvent) error) error {
+	return s.forEachPacket(ctx, "", nil, fn)
+}
+
+// ForEachDevicePacket calls fn for every stored packet of one device, oldest
+// first: those with the given DevEUI (Join-Requests), or, when devEUI is
+// empty, those with the given DevAddr (data frames). The match is on the
+// columns filled in when the packet was stored, whatever its CRC status.
+func (s *Store) ForEachDevicePacket(ctx context.Context, devEUI, devAddr string, fn func(*core.PacketEvent) error) error {
+	switch {
+	case devEUI != "":
+		return s.forEachPacket(ctx, "WHERE lorawan_dev_eui = ?", []interface{}{devEUI}, fn)
+	case devAddr != "":
+		return s.forEachPacket(ctx, "WHERE lorawan_dev_addr = ?", []interface{}{devAddr}, fn)
+	}
+	return nil
+}
+
+// ForEachPacketByRadio calls fn for every stored packet with a valid CRC and
+// the given modulation, oldest first.
+func (s *Store) ForEachPacketByRadio(ctx context.Context, sf int, bwHz uint32, codingRate string, fn func(*core.PacketEvent) error) error {
+	return s.forEachPacket(ctx,
+		"WHERE status = ? AND spreading_factor = ? AND bandwidth_hz = ? AND coding_rate = ?",
+		[]interface{}{int(core.StatusCRCOk), sf, bwHz, codingRate}, fn)
+}
+
+func (s *Store) forEachPacket(ctx context.Context, where string, args []interface{}, fn func(*core.PacketEvent) error) error {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT event_id, timestamp, frequency_hz, bandwidth_hz, spreading_factor,
+		 coding_rate, rssi, snr, status, raw_payload
+		 FROM raw_packets `+where+` ORDER BY timestamp`, args...,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		e := &core.PacketEvent{}
+		if err := rows.Scan(&e.EventID, &e.Timestamp, &e.FrequencyHz, &e.BandwidthHz,
+			&e.SpreadingFactor, &e.CodingRate, &e.RSSI, &e.SNR, &e.Status, &e.RawPayload); err != nil {
+			return err
+		}
+		if err := fn(e); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // GetPacketClusters returns all clusters.
@@ -785,7 +839,12 @@ func (s *Store) GetStats(ctx context.Context) (*Stats, error) {
 	row = s.db.QueryRow(`SELECT COUNT(*) FROM raw_packets WHERE timestamp > ?`, time.Now().Add(-24*time.Hour))
 	row.Scan(&stats.PacketsLastDay)
 
-	rows, _ := s.db.Query(`SELECT DISTINCT gateway_id FROM raw_packets`)
+	rows, err := s.db.Query(`SELECT DISTINCT gateway_id FROM raw_packets`)
+	if err != nil {
+		// At shutdown the database is closed while a dashboard may still
+		// be connected.
+		return nil, fmt.Errorf("failed to read stats: %w", err)
+	}
 	defer rows.Close()
 	for rows.Next() {
 		var gw string
