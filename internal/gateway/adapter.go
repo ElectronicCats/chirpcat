@@ -3,6 +3,7 @@
 package gateway
 
 import (
+	"errors"
 	"context"
 	"time"
 
@@ -111,7 +112,45 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	return nil
 }
 
-// GetStatus returns status for all backends.
+// GetStatus returns status for all backends. Whether a backend runs, since
+// when and with which start error is the manager's own record; the counters,
+// the last packet time and the backend-specific fields (the radio's sweep
+// position, for one) are read from the running backend at each call.
 func (m *Manager) GetStatus() map[string]BackendStatus {
-	return m.status
+	out := make(map[string]BackendStatus, len(m.status))
+	for name, status := range m.status {
+		if backend, ok := m.backends[name]; ok && status.Running {
+			live := backend.Status()
+			status.PacketsReceived = live.PacketsReceived
+			status.PacketsDropped = live.PacketsDropped
+			status.LastPacketTime = live.LastPacketTime
+			status.BackendSpecific = live.BackendSpecific
+			if status.ErrorMessage == "" {
+				status.ErrorMessage = live.ErrorMessage
+			}
+		}
+		out[name] = status
+	}
+	return out
+}
+
+// SubBandController is implemented by a backend that can be told, while it
+// runs, to stay on one US915 sub-band or to sweep again.
+type SubBandController interface {
+	// SetFixedSubBand keeps the radio on sub-band 1-8. 0 resumes the sweep.
+	SetFixedSubBand(subBand int) error
+}
+
+// SetFixedSubBand passes the request to the running backend that can change
+// sub-band. It fails when there is none.
+func (m *Manager) SetFixedSubBand(subBand int) error {
+	for name, backend := range m.backends {
+		if !m.status[name].Running {
+			continue
+		}
+		if c, ok := backend.(SubBandController); ok {
+			return c.SetFixedSubBand(subBand)
+		}
+	}
+	return errors.New("no running backend can change sub-band")
 }

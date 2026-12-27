@@ -8,6 +8,17 @@ gateway:
   # backend: "semtech-udp" for Docker packet forwarder, "semtech-hal" for direct radio
   backend: "semtech-udp"
 
+  # backends: run several concentrators at once, each feeding the same pipeline.
+  # When set, this list takes precedence over "backend" above.
+  # Example: a RAK5146 (SX1302/SX1303) on the direct HAL together with a RAK2247
+  # (SX1301) exposed through an SX1301 packet forwarder on UDP :1700.
+  # The RAK2247 is NOT an SX1302 part, so it cannot use semtech-hal; run an
+  # SX1301 packet forwarder (RAK rak_common_for_gateway or Semtech lora_gateway)
+  # pointed at 127.0.0.1:1700 and let semtech-udp ingest it.
+  # backends:
+  #   - "semtech-hal"
+  #   - "semtech-udp"
+
   semtech_udp:
     listen_address: "0.0.0.0"
     listen_port: 1700
@@ -26,7 +37,7 @@ gateway:
       enabled: true
       dwell_time_ms: 3000     # Listen time per sub-band in ms
       sub_bands: []           # Empty = all 8 sub-bands
-      pause_on_target_ms: 10000  # Pause sweep when target detected
+      pause_on_target_ms: 60000  # Stay on a sub-band this long after the last packet heard there
 
 detector:
   cluster_window_minutes: 5

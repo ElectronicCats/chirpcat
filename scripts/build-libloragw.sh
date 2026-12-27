@@ -27,6 +27,17 @@ fi
 cd "${HAL_DIR}"
 git checkout "${HAL_TAG}" 2>/dev/null || true
 
+# -- 1b. Apply chirpcat's patches (skipped when already applied) -----------
+for p in "${REPO_ROOT}"/scripts/patches/sx1302_hal-*.patch; do
+    [ -f "$p" ] || continue
+    if patch -p1 -R -s -f --dry-run < "$p" >/dev/null 2>&1; then
+        echo "Patch already applied: $(basename "$p")"
+    else
+        echo "Applying patch: $(basename "$p")"
+        patch -p1 < "$p"
+    fi
+done
+
 # ── 2. Build libtools (tinymt32, required by libloragw) ──────────────────
 echo "Building libtools..."
 cd "${HAL_DIR}/libtools"

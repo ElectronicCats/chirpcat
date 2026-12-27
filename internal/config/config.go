@@ -34,11 +34,21 @@ type CoreConfig struct {
 
 // GatewayConfig contains gateway adapter settings.
 type GatewayConfig struct {
-	Backend        string                `yaml:"backend"`
-	SemtechUDP     SemtechUDPConfig      `yaml:"semtech_udp"`
-	SemtechHAL     SemtechHALConfig      `yaml:"semtech_hal"`
-	Concentratord  ConcentratordConfig   `yaml:"concentratord"`
-	BasicsStation  BasicsStationConfig   `yaml:"basics_station"`
+	// Backend selects a single gateway backend. Kept for backward
+	// compatibility and used when Backends is empty.
+	Backend string `yaml:"backend"`
+
+	// Backends optionally runs several gateway backends concurrently, each
+	// feeding the same packet pipeline. This lets a RAK5146 (SX1302/SX1303,
+	// "semtech-hal") and a RAK2247 (SX1301, ingested through an SX1301 packet
+	// forwarder on "semtech-udp") operate at the same time. When non-empty it
+	// takes precedence over Backend. Names must be unique.
+	Backends []string `yaml:"backends,omitempty"`
+
+	SemtechUDP    SemtechUDPConfig    `yaml:"semtech_udp"`
+	SemtechHAL    SemtechHALConfig    `yaml:"semtech_hal"`
+	Concentratord ConcentratordConfig `yaml:"concentratord"`
+	BasicsStation BasicsStationConfig `yaml:"basics_station"`
 }
 
 // SemtechUDPConfig contains settings for the Semtech UDP packet forwarder backend.
@@ -97,8 +107,9 @@ type SweepConfig struct {
 	// Empty list means all 8.
 	SubBands []int `yaml:"sub_bands"`
 
-	// PauseOnTargetMs is how long to pause the sweep and stay on a sub-band
-	// when a target is detected. 0 means no pause (keep sweeping).
+	// PauseOnTargetMs is how long the sweep stays on a sub-band after the
+	// last packet heard there. Every packet restarts the count. 0 means
+	// three dwell periods.
 	PauseOnTargetMs int `yaml:"pause_on_target_ms"`
 }
 
@@ -201,11 +212,11 @@ func DefaultConfig() *Config {
 			},
 		},
 		Detector: DetectorConfig{
-			ClusterWindowMinutes:   5,
-			MinPacketsForTarget:    3,
-			ScoreThreshold:         50,
-			JoinDetectionEnabled:   true,
-			BurstDetectionEnabled:  true,
+			ClusterWindowMinutes:  5,
+			MinPacketsForTarget:   3,
+			ScoreThreshold:        50,
+			JoinDetectionEnabled:  true,
+			BurstDetectionEnabled: true,
 		},
 		API: APIConfig{
 			ListenAddress: "0.0.0.0:8080",
@@ -229,7 +240,6 @@ func DefaultConfig() *Config {
 		},
 	}
 }
-
 
 // Load reads configuration from a YAML file.
 func Load(path string) (*Config, error) {

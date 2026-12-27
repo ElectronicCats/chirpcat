@@ -1,0 +1,23 @@
+Shorten the radio reset wait for SX1250 radios.
+
+sx1302_radio_reset() holds the reset register at 1 for 500 ms, then at 0 for
+10 ms. For the SX1255/SX1257 the 500 ms is the reset pulse. For the SX1250
+the function ends by writing 1 again, so 1 is its released state and the
+reset is the 10 ms at 0 (the SX1250 datasheet rev 1.2 section 6.1 asks for
+NRESET low for more than 50 us). lgw_start() calls this function four times,
+which made every chirpcat sub-band hop take 2.44 s. With this change it takes
+0.48 s (measured on a RAK5146 USB, 32 of 32 starts good).
+
+--- a/libloragw/src/loragw_sx1302.c
++++ b/libloragw/src/loragw_sx1302.c
+@@ -431,7 +431,9 @@
+     /* Select the proper reset sequence depending on the radio type */
+     reg_radio_rst = REG_SELECT(rf_chain, SX1302_REG_AGC_MCU_RF_EN_A_RADIO_RST, SX1302_REG_AGC_MCU_RF_EN_B_RADIO_RST);
+     err |= lgw_reg_w(reg_radio_rst, 0x01);
+-    wait_ms(500);
++    /* chirpcat: the long high level is the reset pulse of the SX1255/SX1257. The SX1250 is
++       reset by the low level that follows, so for it the high level is kept short. */
++    wait_ms((type == LGW_RADIO_TYPE_SX1250) ? 10 : 500);
+     err |= lgw_reg_w(reg_radio_rst, 0x00);
+     wait_ms(10);
+     switch (type) {

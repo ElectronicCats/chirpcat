@@ -254,17 +254,47 @@ internal/gateway/mybackend/
 
 ## Multi-Backend Support
 
-Future versions will support multiple simultaneous backends:
+ChirpCat can run several gateway backends at once, each feeding the same packet
+pipeline. Set `gateway.backends` to a list of backend names; when present it
+takes precedence over the single `gateway.backend` field. Each name must be one
+of the backends above, and names must be unique (each backend registers under
+its own type name).
 
 ```yaml
 gateway:
   backends:
-    - type: "semtech-udp"
-      name: "primary"
-      config: {...}
-    - type: "mock"
-      name: "test-source"
-      config: {...}
+    - "semtech-hal"    # RAK5146 (SX1302/SX1303) over the direct HAL
+    - "semtech-udp"    # a second concentrator via a packet forwarder on :1700
 ```
 
-This allows combining real and simulated sources.
+Per-backend settings still come from the existing `semtech_hal`, `semtech_udp`,
+etc. blocks.
+
+### Running a RAK2247 (SX1301) alongside a RAK5146
+
+The RAK2247 is an **SX1301** concentrator (SX1301 + 2x SX1257), a different chip
+family from the RAK5146's SX1302/SX1303. The `semtech-hal` backend links against
+`libloragw` from `sx1302_hal`, which supports only SX1302/SX1303 - it cannot
+drive an SX1301. Ingest the RAK2247 through an SX1301 packet forwarder instead:
+
+1. Run an SX1301 packet forwarder for the RAK2247 - RAK's
+   `rak_common_for_gateway`, or Semtech's `lora_gateway` + `packet_forwarder`
+   with an SX1301 `global_conf.json` - and point its `server_address` at
+   `127.0.0.1` port `1700`.
+   - USB variant: appears as an FTDI FT2232H (`0403:6010`).
+   - SPI variant: on `/dev/spidevX.Y`; reset via that slot's GPIO (on a RAK7391,
+     slot #1 = `spidev0.0`/GPIO17, slot #2 = `spidev0.1`/GPIO6).
+2. Configure ChirpCat with both backends:
+
+```yaml
+gateway:
+  backends:
+    - "semtech-hal"    # RAK5146, direct HAL
+    - "semtech-udp"    # RAK2247 packets arriving from the SX1301 packet forwarder
+  semtech_udp:
+    listen_address: "0.0.0.0"
+    listen_port: 1700
+```
+
+The RAK5146 is read directly over the HAL while the RAK2247's packets arrive over
+UDP, and both flow into the same detector/store pipeline.
