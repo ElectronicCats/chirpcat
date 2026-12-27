@@ -41,20 +41,24 @@ const App = {
     setInterval(() => {
       if (this.currentPage === 'packets') {
         this.fetchPackets();
-      } else if (this.currentPage === 'targets') {
-        this.fetchTargets();
       }
-      this.fetchSweepStatus();
     }, 5000);
-    // Initial sweep fetch
+    // The radio changes sub-band every few seconds, so its indicator is
+    // refreshed every second.
+    setInterval(() => this.fetchSweepStatus(), 1000);
     this.fetchSweepStatus();
+    setInterval(() => this.fetchCoverage(), 30000);
+    this.fetchCoverage();
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-fix-subband]');
+      if (btn) this.setFixedSubBand(Number(btn.dataset.fixSubband));
+    });
   },
 
   updateStats(stats) {
     const elements = {
       'stat-total-packets': stats.total_packets,
       'stat-packets-hour': stats.packets_last_hour,
-      'stat-targets': stats.active_targets,
       'stat-workers': stats.active_workers
     };
 
@@ -69,13 +73,69 @@ const App = {
     return response.json();
   },
 
+  // Time listened on each sub-band and packets per listened hour, which is
+  // what makes the sub-bands comparable.
+  async fetchCoverage() {
+    const el = document.getElementById('sweep-coverage');
+    if (!el) return;
+    let data;
+    try {
+      data = await this.fetchAPI('/coverage');
+    } catch (e) {
+      return;
+    }
+    if (!data || !data.sub_bands || !data.total_listen_seconds) {
+      el.innerHTML = '<p class="sweep-hint">Listening time per sub-band: nothing recorded yet (it is saved once a minute).</p>';
+      return;
+    }
+    const duration = (s) => {
+      if (s >= 3600) return (s / 3600).toFixed(1) + ' h';
+      if (s >= 60) return (s / 60).toFixed(1) + ' min';
+      return Math.round(s) + ' s';
+    };
+    const rows = data.sub_bands.map((b) => `<tr>
+        <td>SB${b.sub_band}</td>
+        <td>${duration(b.listen_seconds)}</td>
+        <td>${(b.share * 100).toFixed(1)}%</td>
+        <td>${b.packets}</td>
+        <td>${b.packets_per_hour === null ? '-' : b.packets_per_hour.toFixed(1)}</td>
+      </tr>`).join('');
+    el.innerHTML = `
+      <table class="coverage-table">
+        <thead><tr><th>Sub-band</th><th>Listened</th><th>Share of time</th><th>Packets</th><th>Packets per listened hour</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <p class="sweep-hint">Since ${new Date(data.since).toLocaleString()}, ${duration(data.total_listen_seconds)} listened in total.
+        <a href="/api/v1/coverage?format=csv">Download hourly CSV</a></p>`;
+  },
+
+  // Keeps the radio on one sub-band (1-8) or resumes the sweep (0).
+  async setFixedSubBand(subBand) {
+    const el = document.getElementById('sweep-status');
+    try {
+      const response = await fetch('/api/v1/sweep', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fixed_sub_band: subBand })
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || ('HTTP ' + response.status));
+      }
+    } catch (e) {
+      if (el) el.innerHTML = '<span class="badge badge-warning">Could not change sub-band: ' + e.message + '</span>';
+      return;
+    }
+    this.fetchSweepStatus();
+  },
+
   async fetchSweepStatus() {
     try {
       const data = await this.fetchAPI('/sweep');
       this.sweepData = data;
       const el = document.getElementById('sweep-status');
       if (el) {
-        if (!data.enabled || data.backend !== 'semtech-hal') {
+        if (!data.backend_active && data.backend !== 'semtech-hal') {
           el.innerHTML = '<span class="badge badge-secondary">Sweep Off</span>';
         } else if (!data.backend_active) {
           el.innerHTML = '<span class="badge badge-warning">HAL Not Running</span>';
@@ -83,17 +143,22 @@ const App = {
           const bands = data.sub_bands || [];
           const hits = data.band_hits || [];
           const locked = data.locked_band || 0;
-          const bandIndicators = bands.map((b, i) => {
+          const fixed = data.fixed_sub_band || 0;
+          const all = [1, 2, 3, 4, 5, 6, 7, 8];
+          const bandIndicators = all.map((b) => {
             let cls = 'badge-secondary';
-            if (locked === b) cls = 'badge-danger';
+            if (locked === b || fixed === b) cls = 'badge-danger';
             else if (b === data.current_subband) cls = 'badge-primary';
-            const count = hits[i] || 0;
-            return `<span class="badge ${cls}">SB${b}${count > 0 ? ' ('+count+')' : ''}</span>`;
+            const count = hits[b - 1] || 0;
+            return `<button type="button" class="badge ${cls} sweep-band" data-fix-subband="${b}" title="Stay on sub-band ${b}">SB${b}${count > 0 ? ' ('+count+')' : ''}</button>`;
           }).join(' ');
-          const modeLabel = locked > 0
-            ? `<span class="badge badge-danger">LOCKED SB${locked}</span>`
-            : `<span class="badge badge-primary">Sweeping</span>`;
-          el.innerHTML = `${modeLabel} ${bandIndicators}`;
+          let modeLabel = `<span class="badge badge-primary">Sweeping</span>`;
+          if (locked > 0) modeLabel = `<span class="badge badge-danger">LOCKED SB${locked}</span>`;
+          if (fixed > 0) modeLabel = `<span class="badge badge-danger">FIXED SB${fixed}</span>`;
+          const resume = fixed > 0
+            ? ` <button type="button" class="badge badge-primary sweep-band" data-fix-subband="0">Sweep all</button>`
+            : ` <span class="sweep-hint">click a sub-band to stay on it</span>`;
+          el.innerHTML = `${modeLabel} ${bandIndicators}${resume}`;
         }
       }
     } catch (e) {
@@ -176,8 +241,8 @@ const App = {
           <div class="stat-label">Packets (1h)</div>
         </div>
         <div class="card stat-card">
-          <div class="stat-value" id="stat-targets">0</div>
-          <div class="stat-label">Active Targets</div>
+          <div class="stat-value" id="stat-devices">-</div>
+          <div class="stat-label">Devices</div>
         </div>
         <div class="card stat-card">
           <div class="stat-value" id="stat-workers">0</div>
@@ -190,6 +255,7 @@ const App = {
           <h3>Frequency Sweep</h3>
         </div>
         <div id="sweep-status"><span class="badge badge-secondary">Loading...</span></div>
+        <div id="sweep-coverage"></div>
       </div>
 
       <div class="grid grid-2">
@@ -205,10 +271,10 @@ const App = {
         </div>
         <div class="card">
           <div class="card-header">
-            <h3>Top Targets</h3>
-            <a href="/targets" class="btn btn-secondary btn-sm">View All</a>
+            <h3>Findings</h3>
+            <a href="/findings" class="btn btn-secondary btn-sm">View All</a>
           </div>
-          <p>Targets will appear here...</p>
+          <div id="dash-findings">Loading...</div>
         </div>
       </div>
     `;
@@ -236,7 +302,7 @@ const App = {
           </thead>
           <tbody>
             ${packets.map(p => `
-              <tr class="packet-row">
+              <tr class="packet-row clickable" data-packet="${p.event_id}" title="Show full packet">
                 <td>${new Date(p.timestamp).toLocaleTimeString()}</td>
                 <td>${p.gateway_id}</td>
                 <td class="frequency">${(p.frequency_hz / 1e6).toFixed(3)} MHz</td>

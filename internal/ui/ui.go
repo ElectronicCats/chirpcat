@@ -12,9 +12,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/gorilla/mux"
 	"github.com/electroniccats/chirpcat/internal/config"
 	"github.com/electroniccats/chirpcat/internal/store"
+	"github.com/gorilla/mux"
 )
 
 // UI provides the web dashboard.
@@ -83,7 +83,13 @@ func (u *UI) setupRoutes() {
 	// Pages
 	u.router.HandleFunc("/", u.handleIndex).Methods("GET")
 	u.router.HandleFunc("/packets", u.handlePacketsPage).Methods("GET")
-	u.router.HandleFunc("/targets", u.handleTargetsPage).Methods("GET")
+	u.router.HandleFunc("/devices", u.handleDevicesPage).Methods("GET")
+	u.router.HandleFunc("/devices/{id}", u.handleDevicePage).Methods("GET")
+	u.router.HandleFunc("/findings", u.handleFindingsPage).Methods("GET")
+	u.router.HandleFunc("/other", u.handleOtherPage).Methods("GET")
+	u.router.HandleFunc("/other/{id}", u.handleOtherGroupPage).Methods("GET")
+	// The Devices page replaced the Targets page.
+	u.router.Handle("/targets", http.RedirectHandler("/devices", http.StatusFound)).Methods("GET")
 	u.router.HandleFunc("/workers", u.handleWorkersPage).Methods("GET")
 	u.router.HandleFunc("/tasks", u.handleTasksPage).Methods("GET")
 	u.router.HandleFunc("/status", u.handleStatusPage).Methods("GET")
@@ -121,18 +127,45 @@ func (u *UI) handlePacketsPage(w http.ResponseWriter, r *http.Request) {
 
 	u.renderPage(w, "packets", map[string]interface{}{
 		"Title":   "Live Packets",
-		"Packets": packets,
+		"packets": packets,
 	})
 }
 
-// handleTargetsPage renders the targets page.
-func (u *UI) handleTargetsPage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	targets, _ := u.store.GetTargets(ctx)
+// handleDevicesPage renders the device list. The page loads its rows from
+// /api/v1/devices so it can filter, sort and page without a reload.
+func (u *UI) handleDevicesPage(w http.ResponseWriter, r *http.Request) {
+	u.renderPage(w, "devices", map[string]interface{}{
+		"Title": "Devices",
+	})
+}
 
-	u.renderPage(w, "targets", map[string]interface{}{
-		"Title":   "Targets",
-		"Targets": targets,
+// handleDevicePage renders one device.
+func (u *UI) handleDevicePage(w http.ResponseWriter, r *http.Request) {
+	u.renderPage(w, "device", map[string]interface{}{
+		"Title": "Device",
+		"id":    mux.Vars(r)["id"],
+	})
+}
+
+// handleOtherPage renders the traffic that is not LoRaWAN.
+func (u *UI) handleOtherPage(w http.ResponseWriter, r *http.Request) {
+	u.renderPage(w, "other", map[string]interface{}{
+		"Title": "Other traffic",
+	})
+}
+
+// handleOtherGroupPage renders one group of that traffic.
+func (u *UI) handleOtherGroupPage(w http.ResponseWriter, r *http.Request) {
+	u.renderPage(w, "othergroup", map[string]interface{}{
+		"Title": "Other traffic",
+		"id":    mux.Vars(r)["id"],
+	})
+}
+
+// handleFindingsPage renders the rule findings.
+func (u *UI) handleFindingsPage(w http.ResponseWriter, r *http.Request) {
+	u.renderPage(w, "findings", map[string]interface{}{
+		"Title": "Findings",
 	})
 }
 
@@ -143,7 +176,7 @@ func (u *UI) handleWorkersPage(w http.ResponseWriter, r *http.Request) {
 
 	u.renderPage(w, "workers", map[string]interface{}{
 		"Title":   "Workers",
-		"Workers": workers,
+		"workers": workers,
 	})
 }
 
@@ -154,7 +187,7 @@ func (u *UI) handleTasksPage(w http.ResponseWriter, r *http.Request) {
 
 	u.renderPage(w, "tasks", map[string]interface{}{
 		"Title": "Tasks",
-		"Tasks": tasks,
+		"tasks": tasks,
 	})
 }
 
@@ -165,7 +198,7 @@ func (u *UI) handleStatusPage(w http.ResponseWriter, r *http.Request) {
 
 	u.renderPage(w, "status", map[string]interface{}{
 		"Title": "System Status",
-		"Stats": stats,
+		"stats": stats,
 	})
 }
 
@@ -185,17 +218,27 @@ func (u *UI) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
+	sendStats := func() {
+		stats, err := u.store.GetStats(ctx)
+		if err != nil {
+			return
+		}
+		data, _ := json.Marshal(stats)
+
+		fmt.Fprintf(w, "event: stats\ndata: %s\n\n", data)
+		flusher.Flush()
+	}
+
+	// Send once on connect so the dashboard does not sit at zero until the
+	// first tick.
+	sendStats()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			// Send stats update
-			stats, _ := u.store.GetStats(ctx)
-			data, _ := json.Marshal(stats)
-
-			fmt.Fprintf(w, "event: stats\ndata: %s\n\n", data)
-			flusher.Flush()
+			sendStats()
 		}
 	}
 }
@@ -220,13 +263,16 @@ func (u *UI) renderPage(w http.ResponseWriter, name string, data map[string]inte
     <nav>
         <a href="/">Dashboard</a>
         <a href="/packets">Packets</a>
-        <a href="/targets">Targets</a>
+        <a href="/devices">Devices</a>
+        <a href="/findings">Findings</a>
+        <a href="/other">Other traffic</a>
         <a href="/workers">Workers</a>
         <a href="/tasks">Tasks</a>
         <a href="/status">Status</a>
     </nav>
     <main id="app"></main>
     <script src="/static/js/app.js"></script>
+    <script src="/static/js/analysis.js"></script>
     <script>
         // Load page data
         const pageData = ` + toJSON(data) + `;
@@ -242,5 +288,3 @@ func toJSON(v interface{}) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
-
-

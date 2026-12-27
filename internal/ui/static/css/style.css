@@ -257,3 +257,40 @@ tr:hover {
     padding: 1rem;
   }
 }
+
+/* Devices, findings and packet detail */
+.muted { color: var(--text-secondary); font-size: 0.875rem; }
+.clickable { cursor: pointer; }
+.toolbar { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin: 0.5rem 0; }
+.toolbar input, .toolbar select {
+  background: var(--bg-dark); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 4px; padding: 0.35rem 0.5rem;
+}
+.toolbar input { min-width: 16rem; }
+.badge { margin-right: 0.15rem; }
+.chan-hist { margin-top: 0.5rem; }
+.chan-row { display: flex; align-items: center; gap: 0.5rem; margin: 2px 0; }
+.chan-label { width: 6rem; font-family: monospace; font-size: 0.8rem; }
+.chan-bar { background: var(--primary); height: 0.7rem; border-radius: 2px; min-width: 2px; }
+.modal {
+  display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6);
+  align-items: flex-start; justify-content: center; padding: 3vh 1rem; overflow-y: auto; z-index: 10;
+}
+.modal-box {
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
+  padding: 1rem 1.25rem; max-width: 60rem; width: 100%;
+}
+.modal-box h3 { margin-top: 1rem; }
+.hex-dump { font-family: monospace; font-size: 0.9rem; line-height: 2; word-break: break-all; margin: 0.5rem 0; }
+.hex-field { border-bottom: 3px solid; padding: 0 2px; }
+main a:not(.btn), .modal a:not(.btn) { color: #7dd3fc; }
+
+/* Sub-band buttons of the sweep indicator */
+button.sweep-band { border: 0; cursor: pointer; font: inherit; font-size: 0.75rem; }
+button.sweep-band:hover { filter: brightness(1.2); }
+.sweep-hint { color: var(--text-secondary, #888); font-size: 0.75rem; margin-left: 0.5rem; }
+
+/* Listening time per sub-band, under the sweep indicator */
+.coverage-table { margin-top: 0.75rem; width: auto; font-size: 0.85rem; }
+.coverage-table th, .coverage-table td { padding: 0.25rem 0.9rem 0.25rem 0; text-align: right; }
+.coverage-table th:first-child, .coverage-table td:first-child { text-align: left; }
