@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
+	"github.com/electroniccats/chirpcat/internal/analysis"
 	"github.com/electroniccats/chirpcat/internal/config"
 	"github.com/electroniccats/chirpcat/internal/core"
 	"github.com/electroniccats/chirpcat/internal/dispatch"
@@ -27,6 +28,7 @@ type API struct {
 	store      *store.Store
 	gatewayMgr *gateway.Manager
 	dispatcher *dispatch.Dispatcher
+	analyzer   *analysis.Analyzer
 	server     *http.Server
 	router     *mux.Router
 }
@@ -83,6 +85,9 @@ func (a *API) setupRoutes() {
 	api.HandleFunc("/packets", a.handleGetPackets).Methods("GET")
 	api.HandleFunc("/packets/{id}", a.handleGetPacket).Methods("GET")
 
+	// Devices, findings and packet decode
+	a.registerAnalysisRoutes(api)
+
 	// Clusters
 	api.HandleFunc("/clusters", a.handleGetClusters).Methods("GET")
 
@@ -109,6 +114,8 @@ func (a *API) setupRoutes() {
 
 	// Sweep
 	api.HandleFunc("/sweep", a.handleGetSweep).Methods("GET")
+	api.HandleFunc("/sweep", a.handleSetSweep).Methods("POST")
+	api.HandleFunc("/coverage", a.handleGetCoverage).Methods("GET")
 
 	// Configuration
 	api.HandleFunc("/config", a.handleGetConfig).Methods("GET")
@@ -482,6 +489,8 @@ func (a *API) handleGetSweep(w http.ResponseWriter, r *http.Request) {
 	// Get current sub-band and lock state from the HAL backend status
 	currentSubBand := 0
 	lockedBand := 0
+	fixedBand := 0
+	enabled := sweepCfg.Enabled
 	var bandHits interface{}
 	backendActive := false
 	if a.gatewayMgr != nil {
@@ -498,6 +507,13 @@ func (a *API) handleGetSweep(w http.ResponseWriter, r *http.Request) {
 						lockedBand = val
 					}
 				}
+				// A sub-band fixed at run time overrides the configuration.
+				if val, ok := bs.BackendSpecific["fixed_subband"].(int); ok {
+					fixedBand = val
+				}
+				if val, ok := bs.BackendSpecific["sweep_enabled"].(bool); ok {
+					enabled = val
+				}
 				bandHits = bs.BackendSpecific["band_hits"]
 			}
 		}
@@ -512,9 +528,13 @@ func (a *API) handleGetSweep(w http.ResponseWriter, r *http.Request) {
 	if lockedBand > 0 {
 		mode = fmt.Sprintf("locked:SB%d", lockedBand)
 	}
+	if fixedBand > 0 {
+		mode = fmt.Sprintf("fixed:SB%d", fixedBand)
+	}
 
 	a.respondJSON(w, http.StatusOK, map[string]interface{}{
-		"enabled":         sweepCfg.Enabled,
+		"enabled":         enabled,
+		"fixed_sub_band":  fixedBand,
 		"backend_active":  backendActive,
 		"current_subband": currentSubBand,
 		"locked_band":     lockedBand,
@@ -524,6 +544,33 @@ func (a *API) handleGetSweep(w http.ResponseWriter, r *http.Request) {
 		"band_hits":       bandHits,
 		"backend":         a.config.Gateway.Backend,
 	})
+}
+
+// handleSetSweep fixes the radio on one sub-band (1-8) or resumes the sweep
+// (0). The choice lasts until the next restart; the configuration file is
+// not changed.
+func (a *API) handleSetSweep(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FixedSubBand *int `json:"fixed_sub_band"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.FixedSubBand == nil {
+		a.respondError(w, http.StatusBadRequest, "body must be {\"fixed_sub_band\": N}, N from 0 (sweep) to 8")
+		return
+	}
+	sb := *req.FixedSubBand
+	if sb < 0 || sb > 8 {
+		a.respondError(w, http.StatusBadRequest, "fixed_sub_band must be 0 (sweep) or 1 to 8")
+		return
+	}
+	if a.gatewayMgr == nil {
+		a.respondError(w, http.StatusServiceUnavailable, "no gateway backend is running")
+		return
+	}
+	if err := a.gatewayMgr.SetFixedSubBand(sb); err != nil {
+		a.respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	a.respondJSON(w, http.StatusOK, map[string]interface{}{"fixed_sub_band": sb})
 }
 
 // handleGetConfig returns current configuration
