@@ -1,0 +1,64 @@
+# RAK2247 + CatSniffer Downlink Test - PROGRESS / HANDOFF (2026-08-25)
+
+## Goal
+Prove the RAK2247 (SX1301, slot 2) can receive LoRa frames, using a CatSniffer
+as the TX source, then map CHIRP_INVERT_RX to capture inverted-IQ downlinks.
+
+## WHAT WORKS (verified on hardware)
+- RAK5146 (radio 1): chirpcat active, recovered.
+- RAK2247 (radio 2): lora_gateway v5.0.1 HAL built on Pi at
+  ~/chripcat/third_party/lora_gateway, SPI_DEV_PATH patched to /dev/spidev0.1.
+  * SPI healthy: test_loragw_reg reads VERSION reg = 0x67 every time.
+  * Starts with clksrc=1 (radio B). clksrc=0 fails.
+  * Reset on GPIO6 ONLY (never GPIO17 = RAK5146). Two styles measured:
+      style A (hold low as output):   4/8 starts
+      style B (pulse then RELEASE to input, like reset_lgw.sh): 5/8 starts
+    Use style B. lgw_start RF calibration is ~50% per attempt -> RETRY (>=20).
+    NOTE: orphan gpioset procs holding GPIO6 will wedge it -> always pkill gpioset
+    between attempts and on exit.
+  * Helpers: scripts/rak2247-rx.sh, /tmp/pi_cap2.sh (nonce ready-signal + long log).
+
+## CatSniffer (CRITICAL FACTS - I got these wrong repeatedly, do not repeat)
+- CatSniffer v3 has THREE chips on THREE CDC ports (suffixes per device):
+    x101 = Cat-Bridge (CC1352, runs Sniffle/BLE) -- IRRELEVANT to LoRa. Ignore it.
+    x103 = Cat-LoRa (SX1262)  <- the LoRa radio. Send TX PAYLOAD BYTES here.
+    x105 = Cat-Shell (Config) <- send lora_* CONFIG COMMANDS here.
+  Use `catnip devices` to list ports (they RE-ENUMERATE; do not hardcode numbers).
+  Two CatSniffers were connected: #1 = x2101/2103/2105, #2 = x1101/1103/1105.
+- TX METHOD (user-mandated, do EXACTLY this):
+  1. On x105: modulation lora; band3; lora_freq <Hz>; lora_sf; lora_bw; lora_cr 5;
+     lora_power 14; lora_syncword public; lora_iq normal|inverted; lora_apply.
+  2. LEAVE LoRa in STREAM mode. NEVER send `lora_mode command`. (I did this once
+     by mistake and it broke the user's setup. Do not.)
+  3. Write the raw LoRaWAN PHY payload bytes to the x103 (Cat-LoRa) port to TX.
+- LoRa TX/RX CONFIRMED WORKING between the two CatSniffers (user screenshot:
+  "LORA RX: 73 | RSSI: -60..-82 | SNR: 12-17"). So the SX1262 TX path is fine.
+- lora_iq inverted IS supported -> this is the inverted-IQ downlink TX source.
+
+## OPEN PROBLEM (not solved)
+The RAK2247 recorded 0 packets even when started, while CatSniffers hear each
+other fine. NOT yet isolated. Candidates, in order to check next session:
+1. TX/RX frequency mismatch. RAK2247 uplink global_conf: radio_0=904.3,
+   radio_1=905.0, 8x multiSF BW125 over 903.9-905.3 (sub-band 2). Confirm the
+   CatSniffer is actually transmitting IN that span. Determine the freq the
+   working CatSniffer<->CatSniffer link used (ASK USER or measure with #1 as RX).
+2. Capture-window timing: RAK2247 takes many retries (~2 min) to start; earlier
+   runs the TX window ended before it came up. FIX: stream continuously for
+   >5 min AND run capture concurrently, OR get RAK2247 up first then TX.
+3. RAK2247 antenna / RX path. Verify an antenna is on slot-2 u.FL/RF.
+
+## NEXT STEPS (do in this order)
+1. `catnip devices` to get current ports (they changed - 1105 disappeared).
+2. Isolate TX freq: configure CatSniffer #1 as RX on the SAME freq, stream from
+   #2, confirm #1 receives -> proves exact TX freq. Then set RAK2247 radio_0 to
+   center on that freq (edit global_conf, keep a multiSF channel at IF 0).
+3. Get RAK2247 UP first (retry until "packet can now be received"), keep it
+   logging, THEN stream continuously from the CatSniffer. Watch the CSV grow.
+4. Once RX works with iq=normal: flip CHIRP_INVERT_RX (page0 addr89 bit1) via a
+   patched util (lgw_reg_w after lgw_start) and repeat with CatSniffer lora_iq
+   inverted to prove downlink-polarity capture.
+
+## Pi cleanup owed
+SSH was dropping (ethernet flaky). May have left orphan gpioset holding GPIO6
+and a util_pkt_logger running. Next session: pkill gpioset; pkill util_pkt_logger;
+gpioget gpiochip0 6 (release). Does NOT affect RAK5146/chirpcat.
