@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/electroniccats/chirpcat/internal/analysis"
 	"github.com/electroniccats/chirpcat/internal/api"
 	"github.com/electroniccats/chirpcat/internal/config"
 	"github.com/electroniccats/chirpcat/internal/core"
@@ -30,6 +31,48 @@ var (
 	BuildDate = "unknown"
 	GitCommit = "unknown"
 )
+
+// resolveBackendNames returns the list of gateway backends to run. When
+// cfg.Gateway.Backends is set it takes precedence (allowing several
+// concentrators concurrently); otherwise the single cfg.Gateway.Backend is
+// used for backward compatibility.
+func resolveBackendNames(cfg *config.Config) []string {
+	if len(cfg.Gateway.Backends) > 0 {
+		return cfg.Gateway.Backends
+	}
+	return []string{cfg.Gateway.Backend}
+}
+
+// buildBackend constructs a gateway backend by name and returns it together
+// with a human-readable registration message. An unknown name is an error.
+func buildBackend(name string, cfg *config.Config) (gateway.Backend, string, error) {
+	switch name {
+	case "semtech-udp":
+		return semtechudp.New(cfg.Gateway.SemtechUDP),
+			fmt.Sprintf("Registered Semtech UDP backend (listening on %s:%d)",
+				cfg.Gateway.SemtechUDP.ListenAddress, cfg.Gateway.SemtechUDP.ListenPort),
+			nil
+
+	case "semtech-hal":
+		return semtechhal.New(cfg.Gateway.SemtechHAL),
+			fmt.Sprintf("Registered Semtech HAL backend (%s: %s, sweep=%v)",
+				cfg.Gateway.SemtechHAL.ComType, cfg.Gateway.SemtechHAL.ComPath, cfg.Gateway.SemtechHAL.Sweep.Enabled),
+			nil
+
+	case "concentratord":
+		return concentratord.New(cfg.Gateway.Concentratord),
+			fmt.Sprintf("Registered Concentratord backend (event: %s)", cfg.Gateway.Concentratord.EventURL),
+			nil
+
+	case "basics-station":
+		return basicsstation.New(cfg.Gateway.BasicsStation),
+			fmt.Sprintf("Registered Basics Station backend (LNS: %s)", cfg.Gateway.BasicsStation.LNSURL),
+			nil
+
+	default:
+		return nil, "", fmt.Errorf("unknown gateway backend: %s", name)
+	}
+}
 
 func main() {
 	configPath := flag.String("config", "", "Path to configuration file")
@@ -72,34 +115,38 @@ func main() {
 
 	log.Printf("Database initialized at %s", cfg.Core.DatabasePath)
 
+	// The device analyzer keeps its state in memory and rebuilds it from the
+	// stored packets at startup. Live packets are held back until that is
+	// done, so history is always applied first.
+	analyzer := analysis.New()
+	analyzer.BeginBootstrap()
+	go func() {
+		start := time.Now()
+		err := db.ForEachPacket(ctx, func(e *core.PacketEvent) error {
+			analyzer.Replay(e)
+			return nil
+		})
+		analyzer.EndBootstrap()
+		if err != nil {
+			log.Printf("Analyzer: loading stored packets failed: %v", err)
+			return
+		}
+		o := analyzer.Overview()
+		log.Printf("Analyzer: replayed %d stored packets in %s (%d OTAA devices, %d sessions)",
+			o.Packets, time.Since(start).Round(time.Millisecond), o.OTAADevices, o.Sessions)
+	}()
+
 	eventChan := make(chan *core.PacketEvent, cfg.Core.EventBufferSize)
 	gatewayMgr := gateway.NewManager()
 
-	switch cfg.Gateway.Backend {
-	case "semtech-udp":
-		udpBackend := semtechudp.New(cfg.Gateway.SemtechUDP)
-		gatewayMgr.Register(udpBackend)
-		log.Printf("Registered Semtech UDP backend (listening on %s:%d)",
-			cfg.Gateway.SemtechUDP.ListenAddress, cfg.Gateway.SemtechUDP.ListenPort)
-
-	case "semtech-hal":
-		halBackend := semtechhal.New(cfg.Gateway.SemtechHAL)
-		gatewayMgr.Register(halBackend)
-		log.Printf("Registered Semtech HAL backend (%s: %s, sweep=%v)",
-			cfg.Gateway.SemtechHAL.ComType, cfg.Gateway.SemtechHAL.ComPath, cfg.Gateway.SemtechHAL.Sweep.Enabled)
-
-	case "concentratord":
-		concBackend := concentratord.New(cfg.Gateway.Concentratord)
-		gatewayMgr.Register(concBackend)
-		log.Printf("Registered Concentratord backend (event: %s)", cfg.Gateway.Concentratord.EventURL)
-
-	case "basics-station":
-		bsBackend := basicsstation.New(cfg.Gateway.BasicsStation)
-		gatewayMgr.Register(bsBackend)
-		log.Printf("Registered Basics Station backend (LNS: %s)", cfg.Gateway.BasicsStation.LNSURL)
-
-	default:
-		log.Fatalf("Unknown gateway backend: %s", cfg.Gateway.Backend)
+	backendNames := resolveBackendNames(cfg)
+	for _, name := range backendNames {
+		backend, logMsg, err := buildBackend(name, cfg)
+		if err != nil {
+			log.Fatalf("Gateway backend %q: %v", name, err)
+		}
+		gatewayMgr.Register(backend)
+		log.Printf("%s", logMsg)
 	}
 
 	if err := gatewayMgr.StartAll(ctx, eventChan); err != nil {
@@ -108,6 +155,22 @@ func main() {
 	defer gatewayMgr.StopAll(ctx)
 
 	log.Printf("Gateway backends started")
+
+	// Record how long the radio listens on each sub-band: without it the
+	// packet counts of different sub-bands cannot be compared. The last
+	// minute is saved at shutdown, before the backends stop.
+	listenDone := make(chan struct{})
+	go func() {
+		defer close(listenDone)
+		gateway.RecordListenTime(ctx, gatewayMgr, db, time.Minute)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-listenDone:
+		case <-time.After(6 * time.Second):
+		}
+	}()
 
 	det := detector.NewDetector(&cfg.Detector, db)
 	detectorChan := make(chan *core.PacketEvent, 1000)
@@ -128,6 +191,7 @@ func main() {
 	log.Printf("Dispatcher started (transmit enabled: %v)", cfg.Dispatcher.TransmitEnabled)
 
 	apiServer := api.NewAPI(cfg, db, gatewayMgr, dispatcher)
+	apiServer.SetAnalyzer(analyzer)
 	if err := apiServer.Start(ctx); err != nil {
 		log.Fatalf("Failed to start API server: %v", err)
 	}
@@ -178,6 +242,7 @@ func main() {
 			if err := db.InsertPacket(event); err != nil {
 				log.Printf("Error storing packet: %v", err)
 			}
+			analyzer.Observe(event)
 
 			select {
 			case detectorChan <- event:
